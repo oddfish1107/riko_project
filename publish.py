@@ -8,7 +8,10 @@ or personal chat history are staged, then commits and pushes to `origin main` so
 `D:\\Aiko` on Windows and Google Drive auto-update automatically.
 """
 import ast
+import base64
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,20 +23,34 @@ ROOT = Path(__file__).resolve().parent
 FORBIDDEN_STAGED = {".env", "chat_history.json", "memory/aiko_memory.db"}
 
 
+def _ensure_codespaces_git_env():
+    """Load Codespaces git credential env vars when invoked over non-login SSH."""
+    secrets_file = Path("/workspaces/.codespaces/shared/.env-secrets")
+    if not os.environ.get("GITHUB_TOKEN") and secrets_file.exists():
+        for raw in secrets_file.read_text(encoding="utf-8").splitlines():
+            if "=" not in raw:
+                continue
+            k, v = raw.split("=", 1)
+            k = k.strip()
+            if k in ("GITHUB_TOKEN", "GITHUB_SERVER_URL", "GITHUB_API_URL") and not os.environ.get(k):
+                try:
+                    os.environ[k] = base64.b64decode(v.strip()).decode("utf-8")
+                except Exception:
+                    pass
+    os.environ.setdefault("GITHUB_SERVER_URL", "https://github.com")
+
+
 def _run(cmd, check=True, capture=False):
     return subprocess.run(cmd, cwd=str(ROOT), check=check, text=True, capture_output=capture)
 
 
 def verify_project():
-    # 1. Python syntax
     for py_f in [ROOT / "main.py", ROOT / "desktop_main.py", ROOT / "publish.py", *sorted((ROOT / "riko").glob("*.py"))]:
         if py_f.exists():
             ast.parse(py_f.read_text(encoding="utf-8"), filename=str(py_f.name))
-    # 2. YAML config
     yaml.safe_load((ROOT / "character_config.yaml").read_text(encoding="utf-8"))
-    # 3. Client inline module JS syntax (if node is installed)
     html_path = ROOT / "client" / "index.html"
-    if html_path.exists() and shutil_which("node"):
+    if html_path.exists() and shutil.which("node"):
         m = re.search(r'<script type="module">(.*?)</script>', html_path.read_text(encoding="utf-8"), re.S)
         if m:
             with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False, encoding="utf-8") as tf:
@@ -46,20 +63,13 @@ def verify_project():
     print("[publish] Syntax verification passed (Python + YAML + JS).")
 
 
-def shutil_which(cmd):
-    import shutil
-    return shutil.which(cmd)
-
-
 def main():
+    _ensure_codespaces_git_env()
     msg = " ".join(sys.argv[1:]).strip() or "Update Aiko from GitHub Codespaces"
     verify_project()
 
     _run(["git", "add", "-A"])
     staged = _run(["git", "diff", "--cached", "--name-only"], capture=True).stdout.splitlines()
-    if not staged:
-        print("[publish] Nothing new to commit — already up to date with working tree.")
-        return
 
     for f in staged:
         norm = f.strip().replace("\\", "/")
@@ -69,11 +79,14 @@ def main():
             _run(["git", "reset"])
             sys.exit(f"[publish] ABORTED: refusing to stage private/runtime file: {norm}")
 
-    print(f"[publish] Staging {len(staged)} files:")
-    for f in staged:
-        print(f"  + {f}")
+    if staged:
+        print(f"[publish] Staging {len(staged)} files:")
+        for f in staged:
+            print(f"  + {f}")
+        _run(["git", "commit", "-m", msg])
+    else:
+        print("[publish] Working tree clean; pushing any unpushed commits...")
 
-    _run(["git", "commit", "-m", msg])
     _run(["git", "push", "origin", "main"])
     sha = _run(["git", "rev-parse", "--short", "HEAD"], capture=True).stdout.strip()
     print(f"\n[publish] Pushed {sha} to origin/main! D:\\Aiko will auto-pull & sync to Google Drive.")
@@ -81,3 +94,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
