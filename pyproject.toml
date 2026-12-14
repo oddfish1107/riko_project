@@ -5,9 +5,13 @@ description = "Push-to-talk anime voice companion: Whisper -> GPT -> GPT-SoVITS 
 requires-python = ">=3.11"
 dependencies = [
     "av<19",  # av 19 (Sep 2026) breaks faster-whisper 1.2.1 audio loading
+    "edge-tts>=7.4.2",
     "faster-whisper",
+    "google-genai>=1.0.0",
     "numpy",
     "openai",
+    "pillow>=10.0.0",
+    "pystray>=0.19.5",
     "python-dotenv",
     "pyyaml",
     "requests",

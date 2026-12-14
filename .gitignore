@@ -1,8 +1,23 @@
-# your API keys
+# Secrets (NEVER commit)
 .env
+.env.*
+!.env.example
 
-# runtime files
+# Personal memory, chat logs & runtime audio (synced privately via Google Drive)
 chat_history.json
+chat_history*.json
+*.bak*
+memory/
+backups/
 client/audio/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Python & OS artifacts
 .venv/
 __pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

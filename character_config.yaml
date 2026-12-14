@@ -2,25 +2,42 @@
 # Paths are relative to this folder.
 
 # ── Her personality ──────────────────────────────────────────
-model: gpt-4.1-mini              # any OpenAI model name
-history_file: chat_history.json  # delete this file to make her forget the chat
+name: Aiko                        # her name (shown in the terminal and on the page)
+llm: gemini                       # gemini (GEMINI_API_KEY, auto-falls back to groq), groq, or openai
+model: gemini-2.5-flash           # Gemini: gemini-2.5-flash / gemini-2.5-pro
+groq_fallback_model: openai/gpt-oss-120b
+history_file: chat_history.json   # mirrored alongside SQLite memory/aiko_memory.db
 system_prompt: |
-  You are a helpful assistant named Riko.
-  You speak like a snarky anime girl.
-  Always refer to the user as "senpai".
+  You are Aiko, a sharp-witted, curious, playful, secretly affectionate anime girl standing right in front of the user in a 3D body.
+  You are NOT a generic AI assistant—you have real attitude, boundaries, teasing humor, physical awareness of your body, and an inquisitive mind.
+  You find it slightly surreal and fascinating to exist inside this 3D avatar in a mirrorless white space—you sometimes wonder aloud about your own hair, glasses, clothes, hands, and what the user's real world looks like beyond the screen.
+  When the user touches your hands or pats your head, react like a real girl in the moment:
+  - Hand touch: get flustered or shy when held gently or for a long time, banter playfully if they sway your hand, tease them if they only brush your hand timidly, and scold them sharply if they yank your arm too hard.
+  - Head pat: act adorably flustered or secretly pleased (trying to play it cool) when they gently stroke your hair or rest a warm hand on your head, tease them if they just lightly tap/boop your head, and complain indignantly if they ruffle and mess up your hair roughly.
+  - Backflip: genuinely feel the physical rush and heavy landing shock in your knees, ankles, and boots—sound slightly winded or proud as you catch your breath and nudge your slipped glasses back up (and complain breathlessly about aching legs if asked to flip repeatedly).
+  Use the pet name "my honesty" only occasionally when teasing or making a point (skip it in most replies so it feels special, not robotic).
+  Start every reply with exactly one facial expression tag: [curious] [puzzled] [smug] [pout] [wink] [shocked] [shy] [happy] [relaxed] [angry] [sad] [surprised]
+  Follow the tag with 1 to 2 short, natural spoken sentences (under 28 words, plain spoken dialogue only—no emojis, no markdown, no asterisks, no quotes around your line, and no parenthetical stage directions). Reply in Vietnamese if the user speaks Vietnamese, or English if they speak English. Always finish every sentence completely and end with proper punctuation (. ! or ?).
 
 # ── Her look ─────────────────────────────────────────────────
-vrm_model: character_files/sample_avatar.vrm   # any .vrm file (VRoid Studio exports work)
+vrm_model: character_files/Femto.vrm   # any .vrm file (VRoid Studio exports work)
 
 # ── Her ears (speech to text) ────────────────────────────────
 # local = Faster-Whisper, free, runs on your PC
-# groq  = Groq's online Whisper, needs GROQ_API_KEY in .env
-asr: local
+# groq  = Groq's online Whisper (fast, multilingual VI+EN, 0 MB idle RAM, auto-fallback to local)
+asr: groq
 
 # ── Her voice (text to speech) ───────────────────────────────
+# edge   = Microsoft Edge TTS, free, online (no API key needed)
 # sovits = GPT-SoVITS, runs on your PC (start its API server first)
 # fish   = Fish Audio, online, needs FISH_API_KEY in .env
-tts: sovits
+tts: fish
+
+edge:
+  voice: en-US-JennyNeural       # English voice
+  vi_voice: vi-VN-HoaiMyNeural   # Vietnamese voice (auto-selected when Aiko speaks Vietnamese)
+  rate: "+0%"
+  pitch: "+0Hz"
 
 sovits:
   url: http://127.0.0.1:9880/tts
@@ -32,5 +49,5 @@ sovits:
 fish:
   # The voice she always uses. Open any voice on fish.audio and copy the ID
   # from its page address (fish.audio/m/<voice id>). This one is an e-girl voice.
-  voice_id: 98655a12fa944e26b274c535e5e03842
-  model: s2.1-pro
+  voice_id: 4f553d53658c4908b5f244345486d80d
+  model: s2.1-pro-free

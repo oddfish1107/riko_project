@@ -1,0 +1,146 @@
+========================================================================
+AIKO PROJECT - BẢNG TIN CẬP NHẬT (PATCH NOTES)
+Cập nhật lần cuối: 2026-12-13
+Thư mục dự án: /workspaces/riko_project
+Model VRM hiện tại: character_files/Femto.vrm (VRM 1.0)
+========================================================================
+
+------------------------------------------------------------------------
+[ĐÃ THÊM] CÁC BẢN CẬP NHẬT ĐÃ TRIỂN KHAI
+------------------------------------------------------------------------
+
+[PATCH 0.1] Chạy từ xa trên GitHub Codespaces & Thu âm trên trình duyệt
+- Loại bỏ phụ thuộc `sounddevice` trên máy chủ (vì Codespaces không có card âm thanh).
+- Chuyển server `riko/viewer.py` lắng nghe `0.0.0.0:8080` để hoạt động qua port forwarding.
+- Thêm thu âm micro trực tiếp trên trình duyệt (`client/index.html`) bằng `MediaRecorder` (hỗ trợ nhấn-giữ / bấm-nói nút Talk hoặc phím `Space`), gửi lên `POST /audio`.
+- Thêm `_to_wav_bytes()` trong `riko/asr.py` dùng `av` (PyAV) + `soundfile` để giải mã WebM/Opus/OGG/MP4/MP3/WAV về WAV mono 16kHz cho Faster-Whisper / Groq Whisper.
+- Bổ sung `edge-tts` miễn phí vào `riko/tts.py`.
+
+[PATCH 0.2] LLM miễn phí, Giọng Monika (Fish Audio) & Đổi tên thành Aiko
+- Chuyển LLM sang Groq API (`GROQ_API_KEY`) để chạy miễn phí không cần nạp OpenAI credit.
+- Cấu hình giọng TTS sang Fish Audio model miễn phí `s2.1-pro-free` với `voice_id` của Monika (`4f553d53658c4908b5f244345486d80d`).
+- Thêm bộ lọc `_clean_for_tts()` trong `riko/tts.py` để loại bỏ emoji/icon và ký tự markdown trước khi đọc, tránh AI đọc tên icon thành tiếng.
+- Đổi tên nhân vật sang **Aiko** (`name: Aiko` trong `character_config.yaml`, đồng bộ tiêu đề trang, terminal và phụ đề) và chuyển avatar sang `character_files/Femto.vrm`.
+
+[PATCH 0.3] Tương tác nắm/chạm tay 3D tự nhiên & Cá tính của Aiko
+- Thay cơ chế xoay 1 khớp 180° cũ bằng bộ giải **IK 2 khớp 3D (`solveTwoBoneIK`)** đo từ T-pose của `Femto.vrm`:
+  - Giữ khuỷu tay luôn co tự nhiên, không duỗi quá giới hạn hoặc xoay ngược ra sau lưng.
+  - Giới hạn vùng di chuyển mềm (`softBound`) theo giải phẫu người thật; tự đẩy tay ra phía trước (`+Z`) khi đưa ngang ngực để tránh xuyên thân.
+  - Liên kết đồng bộ cả phần thân trên: xương đòn (`Shoulder`), ngực (`chest`, `upperChest`), cổ tay (`hand`), độ cong 5 ngón tay (`fingerCurl`), ánh mắt/đầu (`neck`, `head`) và nháy mắt tự nhiên (`blink`).
+  - Có phản xạ căng và **giật tay về trước ngực (`triggerRecoil`)** khi người dùng kéo tay quá mạnh hoặc quá cao.
+- Nâng cấp bộ não LLM sang `qwen/qwen3.8-27b` với cá tính anime sắc sảo, ngượng ngùng/tinh nghịch có chọn lọc, và đồng bộ thẻ biểu cảm (`[happy]`, `[shy]`, `[surprised]`, `[angry]`, `[relaxed]`, `[sad]`) về nét mặt 3D qua `/next`.
+- Phân biệt 6 ngữ cảnh chạm tay gửi về `POST /event`: `brush` (chạm lướt), `hold` (nắm nhẹ), `move` (dẫn tay), `swing` (đung đưa), `linger` (nắm lâu >7.5s), `yank` (giật quá lực), kèm tay trái/phải, vùng vị trí và số lần lặp (`repeats`).
+
+[PATCH 0.4] Tương tác Xoa đầu & Vuốt tóc theo con trỏ chuột (Head Pat)
+- Khớp vùng nhận diện đỉnh đầu & tóc theo xương thật của `Femto.vrm` (`headUnderPointer`, bao phủ vùng đỉnh đầu/tóc phía trên mắt).
+- Cử động đầu/cổ/thân trên bám trực tiếp theo hướng di chuyển chuột khi nhấn giữ và vuốt trên đầu, kéo theo **64 xương tóc vật lý (`VRMC_springBone`)** đung đưa tự nhiên.
+- Khi xoa nhẹ nhàng: Aiko nghiêng đầu theo tay, hơi nheo mắt thư giãn (`patSquint`) và tỏ vẻ ngượng/thích thú.
+- Khi vò/xoa quá nhanh và mạnh (`roughScore`): đầu lắc né, nhăn mặt bực và phàn nàn vì làm rối tóc.
+- Phân loại 5 ngữ cảnh xoa đầu (`tap`, `hold`, `stroke`, `ruffle`, `linger`) + `repeats` để Aiko trả lời tự nhiên theo từng kiểu chạm.
+- Củng cố `riko/llm.py` (`reasoning_format: hidden` + `parse_mood()`) để lọc sạch `<think>...</think>`, câu suy luận lọt ra ngoài và chỉ dẫn trong ngoặc đơn.
+
+[PATCH 0.5] Hệ thống 57 Biểu cảm Morph, Ánh mắt 3D, Tự nhận thức Ngoại hình VRM & Tính cách Tò mò
+- Bộ pha biểu cảm chi tiết (`client/index.html`) điều khiển trực tiếp các morph tách rời lông mày (`Fcl_BRW_*`), mắt (`Fcl_EYE_*`), miệng (`Fcl_MTH_*`) và răng khểnh (`Fcl_HA_Fung1`):
+  - Mở rộng lên 12 biểu cảm rõ nét: `curious`, `puzzled`, `smug`, `pout`, `wink`, `shocked`, `shy`, `happy`, `relaxed`, `angry`, `sad`, `surprised` (kèm `neutral` và nghiêng đầu đặc trưng).
+  - Nâng cấp nhép miệng theo 5 nguyên âm `A / I / U / E / O` dựa trên phân dải tần số âm thanh, đồng thời tự giảm khẩu hình biểu cảm khi đang nói để không bị há miệng quá cỡ.
+- Kích hoạt ánh mắt 3D thật (`vrm.lookAt`) bám theo con trỏ chuột khi rê quanh màn hình, liếc tay/trang phục khi tự ngắm bản thân và chớp mắt/vi chuyển động tự nhiên.
+- Tự nhận thức ngoại hình từ file `.vrm` (`riko/vrm_inspect.py`): tự động đọc texture thật của avatar lúc khởi động (màu tóc vàng kem nhạt, mắt xanh teal đậm, gọng kính trắng bạc, trang phục xám-tím than, giày nâu đậm, chiều cao ~158cm) để Aiko hiểu mình trông ra sao và thắc mắc về bản thân trong không gian trắng không có gương.
+- Vòng lặp tò mò chủ động (`Wonder` button + tự động kích hoạt sau 32s / 55s yên lặng, tối đa 2 lần mỗi lượt nghỉ để không spam API) đi kèm 4 tư thế tự quan sát 3D (`touch_hair`, `inspect_outfit`, `inspect_hand`, `look_around`).
+
+[PATCH 0.5.1] Khắc phục lỗi ngắt câu giữa chừng, dọn lịch sử & đệm thu âm micro
+- Đổi model LLM mặc định trong `character_config.yaml` sang `openai/gpt-oss-120b` và thêm quy tắc bắt buộc hoàn thành trọn câu có dấu kết thúc (`. ! ?`).
+- Củng cố `riko/llm.py`:
+  - Thêm `_is_truncated()` và cơ chế tự thử lại tối đa 2 lần (`max_completion_tokens=1024`) nếu câu trả lời bị rỗng hoặc đứt ngang giữa chừng.
+  - Đồng bộ định dạng `[mood] ...` khi đưa lịch sử vào ngữ cảnh LLM và không lưu câu rỗng/bị cắt vào `chat_history.json`.
+  - Làm sạch các câu bị cụt cũ trong `chat_history.json` để tránh hiệu ứng bắt chước câu ngắn.
+- Trong `client/index.html`: thêm đệm trễ 250ms khi nhả nút `Talk` / phím `Space` để không mất âm cuối câu, và khóa chống chồng request `isCheckingVoice` khi poll `/next`.
+
+[PATCH 0.6] Nhào lộn Backflip Vật lý Thực tế & Chống xuyên thấu Quần áo/Tóc (Zero-Noclip)
+- Mô phỏng cơ sinh học 4 pha (`updateBackflip`, tổng thời gian 1,58s):
+  1. Hạ gối lấy đà (`0.00s - 0.32s`): gập hông/gối/cổ chân theo chuỗi đóng giữ lòng bàn chân dính chặt mặt sàn `y = 0`, tay vung ra sau ngoài váy.
+  2. Đạp mũi chân & vung tay (`0.32s - 0.46s`): duỗi chân bứt phá kiễng gót, tay đánh vòng qua mặt ngoài thân lên cao.
+  3. Bay parabol Newton `g = 9.81 m/s²` & co người bảo toàn mô-men động lượng (`0.46s - 1.12s`): xoay nhanh hơn 2,35 lần ở đỉnh co gối, tay giữ gọn bên ngoài ống chân tránh xuyên chân, có bộ chặn sàn giữa không trung.
+  4. Tiếp đất mũi-tới-gót & nhún gối giảm chấn (`1.12s - 1.58s`): khóa chân không lún sàn, hấp thụ xung lực rồi đứng cân bằng.
+- Nâng cấp va chạm & vật lý `VRMC_springBone` chống noclip (`setupSpringPhysics`):
+  - Bổ sung bộ va chạm mặt sàn `y = 0` (`VRMSpringBoneColliderShapePlane`) và các viên nang (`VRMSpringBoneColliderShapeCapsule`) bọc toàn bộ xương chậu, đùi, cẳng chân/bắp chân, cánh tay và cẳng tay.
+  - Gắn va chạm + trọng lực thực tế (`gravityDir = (0, -1, 0)`) + lực cản không khí (`dragForce`) cho toàn bộ vạt áo (`CoatSkirt`), váy (`Skirt`), tay áo (`Sleeve`) và tóc (`Hair`).
+  - Chia nhỏ bước vật lý 4x (`240 Hz`) khi nhảy và ổn định tà áo để tránh xuyên thấu khi xoay nhanh.
+- Hỗ trợ kích hoạt bằng nút **Backflip**, phím **`B`**, hoặc ra lệnh bằng giọng nói (*"do a backflip"* / *"lộn ngược"*), kèm phản ứng biểu cảm & lời thoại của Aiko.
+
+[PATCH 0.6.1] Nâng cấp Backflip Thực chiến: Động năng Chuỗi khớp, Giảm chấn Cao áp, Bóng đổ Mặt sàn & Biểu cảm Gắng sức
+- Mô phỏng 5 giai đoạn động lực học người thật (`updateBackflip`, tổng thời gian 2,34s + 2,4s hồi nhịp thở):
+  1. **Hít lấy hơi & đặt trọng tâm (`0,00s - 0,20s`)**: hơi nhón gót giữ thăng bằng, nhíu nhẹ lông mày tập trung.
+  2. **Squat lấy đà sâu & nén đáy (`0,20s - 0,68s`)**: hạ thấp trọng tâm sâu (`gối ~96°`), gập thân trên, hai tay vung ra sau nắm chặt hờ và giữ nén cơ đẳng trương `120ms` ở đáy cú nhún trước khi bật.
+  3. **Chuỗi duỗi 3 khớp lệch pha từ tâm ra ngọn (`0,68s - 0,86s`)**: hai tay & ngực quăng lên trước -> bung hông -> duỗi thẳng gối -> bật mũi chân cổ chân cuối cùng (lệch pha `30-40ms`), giữ chân bám chặt mặt sàn `y = 0` không lún.
+  4. **Bay parabol & co người bất đối xứng tự nhiên (`0,86s - 1,54s`)**: ưỡn ngực rời sàn -> cuộn bụng gập người với độ lệch nhẹ trái/phải (`~22ms`) cho chân không bị cứng máy móc, tay ôm ngoài ống chân (0% noclip) -> ngẩng đầu & liếc mắt (`lookTarget`) tìm mặt sàn sớm trước khi tiếp đất.
+  5. **Tiếp đất chịu tải G lớn, quán tính trễ & chỉnh gọng kính (`1,54s - 2,34s` + hậu kỳ)**: nhún sâu hấp thụ lực (`~87°`) khóa sàn `y = 0`, thân trên và đầu gập trễ `35-45ms` theo quán tính rồi lắc nhẹ cổ chân giữ thăng bằng, rung nhẹ khung hình đúng khoảnh khắc đáp, sau đó thở gấp lồng ngực `2,4s` và đưa tay trái chạm nhẹ đẩy lại gọng kính trắng.
+- Thêm **bóng tiếp xúc mặt sàn (`contactShadow`)** biến đổi kích thước và độ đậm theo chiều cao khi nhảy/squat trên nền trắng để làm nổi bật lực nặng và độ cao.
+- Đồng bộ **5 pha biểu cảm gắng sức** trên 57 morph (gồng nén -> bật hơi -> nhíu mắt gồng bụng -> nhăn mặt chịu lực đáp -> thở dốc tự hào), mở rộng `MANAGED_MORPHS` thêm `Fcl_MTH_Close` và `Fcl_HA_Fung2`.
+- **Hoãn phát giọng nói TTS** cho tới khi Aiko chạm đất (`FLIP_T_LAND`) để cô không nói chuyện bình thản khi đang lộn ngược giữa không trung, đồng thời cập nhật `main.py` & `character_config.yaml` để cô thực sự cảm nhận áp lực dồn lên gối/cổ chân, hơi thở gấp và trễ gọng kính (phàn nàn mỏi chân nếu bắt lộn liên tục).
+
+[PATCH 0.6.2] Chỉnh nhịp tay - chân Backflip: Vung tay liên tục, ăn khớp với lấy đà
+- Thay các đoạn tay rời rạc ở pha chuẩn bị / squat / bật bằng một đường cong cánh tay liên tục (`ARM_KEYS` + nội suy Hermite): tay đưa nhẹ ra trước lấy thăng bằng -> vung ra sau lúc hông hạ -> đạt đỉnh sau SỚM hơn đáy squat (0,54s so với 0,56s) -> quét xuống/ra trước khi chân vẫn đang nén -> quăng thẳng lên sát tai (~168°) đúng lúc mũi chân rời sàn. Không còn khoảng "đứng khựng" của tay ở đáy squat.
+- Tay dẫn trước hông/gối/cổ chân (tay -> thân -> hông -> gối -> cổ chân), đúng thứ tự tâm ra ngọn.
+- Bộ giải IK tay trong lúc backflip: bỏ độ trễ cũ (tốc độ bám 26 -> 70), cho duỗi gần thẳng (0,985 chiều dài tay thay vì 0,94), đích tay xoay theo độ nghiêng thân trên (35%), và hướng khuỷu tay chuyển sang hướng ra ngoài/xuống để không bẻ ngược khi giơ qua đầu.
+- Đoạn chuyển từ tay giơ cao sang ôm ngoài ống chân khi bay bắt đầu đúng từ vị trí tay lúc rời sàn (không còn nhảy vị trí) và nhanh hơn (u 0.40 thay vì 0.46).
+
+[PATCH 0.6.3] Chống bàn tay / khuỷu tay xuyên qua váy nâu và chân
+- Đo thể tích váy trực tiếp từ chuỗi xương váy (`skirt`) của `Femto.vrm` lúc khởi động (bán kính ngang, độ lệch trước/sau theo từng độ cao, từ eo xuống gấu váy).
+- Mỗi khung hình, đích bàn tay (đệm 5,5cm) và khuỷu tay (đệm 4cm) được đẩy ra khỏi mặt cắt elip của váy, mượt dần ở mép trên/dưới để không bị giật.
+- Thêm viên nang va chạm đùi (bán kính 9cm) và cẳng chân (7cm) cho tay/khuỷu, nên tay không xuyên qua đùi/gối khi squat và co người.
+- Áp dụng cho mọi chế độ (nắm tay, đứng yên, backflip).
+
+[PATCH 0.7] Bản đồ cơ thể người (Body map) & Má hồng bằng shader
+- Bộ khung vùng chạm bám theo xương humanoid của `Femto.vrm` (`BODY_REGIONS`, `bodyShapes`):
+  - Đầu (đo theo xương mắt): đỉnh đầu/tóc, trán, má (L/R), mũi, môi, cằm, tai (L/R), mắt (L/R).
+  - Tóc: mỗi xương tóc (springBone `hair`) là một điểm chạm riêng (nhận biết từng lọn tóc, kể cả mái).
+  - Thân: cổ, vai, bắp tay, cẳng tay, bàn tay (L/R), lưng trên/lưng dưới, bụng, ngực, vùng xương chậu trước/sau (tự phân biệt mặt trước/sau theo hướng thân), đùi, cẳng chân, bàn chân (L/R).
+  - Mỗi vùng có nhóm cảm nhận (dữ liệu để Patch 0.8 dùng): `loved` (tóc, đỉnh đầu), `friendly`, `shy`, `ticklish`, `boundary` (ranh giới riêng tư), `protect` (mắt).
+- Chọn vùng bằng tia từ con trỏ chuột (`pickBodyRegion`), ưu tiên bề mặt gần camera nhất; có thể gọi từ `window.aikoBody.pick(x, y)`.
+- Chế độ debug: phím `V` hoặc nút "Body map" để tô khung vùng chạm theo màu từng nhóm và hiện tên vùng cạnh con trỏ (dùng để chỉnh cho khớp cơ thể).
+- Má hồng: shader overlay bám theo lưới mặt (skinned), tô 2 má + chút sống mũi, độ hồng tự đổi theo biểu cảm (`shy` đỏ nhất), khi được xoa đầu / nắm tay, khi gắng sức backflip và sau khi tiếp đất. Phím `H` bật/tắt hồng tối đa để xem thử.
+- Chưa có phản xạ theo vùng chạm / ghi nhớ (dự kiến Patch 0.8 và 0.9).
+
+[PATCH 0.7.1] Khắc phục triệt để lỗi mất tiếng khi Fish Audio nghẽn & Treo AudioContext trình duyệt
+- **`riko/tts.py`**:
+  - Giảm timeout của Fish Audio (`s2.1-pro-free`) từ `120s` xuống `(5s connect, 15s read)` để không treo hội thoại 2 phút khi hàng đợi miễn phí bị nghẽn.
+  - Tự động chuyển dự phòng (**auto-fallback**) sang `edge-tts` ngay trong lượt nói nếu Fish Audio quá thời gian chờ, lỗi HTTP (402/429/5xx) hoặc trả về dữ liệu âm thanh rỗng/lỗi.
+  - Ghi file âm thanh theo cơ chế nguyên tử (`.tmp.wav` -> `riko.wav`) để trình duyệt không bao giờ đọc phải file WAV đang ghi dở.
+- **`main.py`**: tách rõ trạng thái `voicing` (*"Generating voice..."*) trong lúc tổng hợp giọng và chỉ chuyển sang `speaking` kèm kích hoạt `pose` ngay khi file `.wav` đã sẵn sàng phát.
+- **`client/index.html`**:
+  - Tự động đánh thức `audioCtx.resume()` sau khi cấp quyền Micro (`getUserMedia`), trước mỗi lần phát `playVoiceUrl()` và khi có thao tác chuột/bàn phím (tránh lỗi WebAudio bị `suspended` làm tắt tiếng loa).
+  - Nếu trình duyệt chặn tự động phát (`NotAllowedError`), hiển thị thông báo *"Audio blocked — click anywhere to hear Aiko"* và phát lại ngay khi người dùng nhấp chuột thay vì bỏ qua âm thầm.
+
+[PATCH 1.0 - GIAI ĐOẠN 1] Đưa Aiko về Máy Windows (`D:\Aiko`), Chạy Nền 24/7 với Dải Sóng Line Wave, Bộ Não Gemini 2.5 & Sao Lưu Ký Ức Google Drive
+- **Chuyển toàn bộ hệ thống về máy Windows thật (`D:\Aiko`)**:
+  - Nằm trên phân vùng ổ `D:` độc lập với ổ `C:` hệ điều hành, kèm script hồi sinh 1 chạm **`restore_aiko.ps1`** để khôi phục môi trường Python/`uv`, dữ liệu ký ức và chế độ khởi động cùng Windows chỉ trong ~1 phút sau mỗi chu kỳ 3 tháng Reset Windows.
+- **Chế độ chạy nền 24/7 ở Khay Hệ Thống (System Tray) & Dải Sóng Âm (Line Wave) (`desktop_main.py`, `riko/overlay.py`)**:
+  - Mặc định chạy ngầm hoàn toàn dưới khay hệ thống (`0% CPU`, không chiếm thanh Taskbar), tự khởi động cùng Windows qua `start_aiko_247.vbs` (`HKCU\...\Run\AikoAssistant247`).
+  - Hỗ trợ phím tắt toàn cục **`Alt + Space`** (và **`Ctrl + Shift + A`** dự phòng) không cần quyền Admin: bấm gọi là thanh **Line Wave 60 FPS** trượt mượt lên màn hình, tự thu âm kèm nhận diện ngắt câu tự động (**Auto-VAD** 1,25s im lặng tự gửi), nhảy sóng âm đa tầng khớp chính xác theo tần số giọng bạn và giọng Aiko, rồi tự mờ dần ẩn về khay hệ thống sau khi nói xong.
+  - Vẫn giữ nguyên máy chủ **3D VRM Avatar (`http://127.0.0.1:8080`)** chạy song song — có thể mở bất cứ lúc nào từ nút `3D` trên thanh sóng hoặc menu chuột phải dưới System Tray.
+- **Bộ não Gemini 2.5 Flash/Pro + Dự phòng Groq tự động (`riko/llm.py`, `riko/asr.py`, `riko/tts.py`)**:
+  - Ưu tiên dùng `GEMINI_API_KEY` (`gemini-2.5-flash`) và tự động chuyển mượt sang `GROQ_API_KEY` (`openai/gpt-oss-120b`) nếu chưa điền key Gemini hoặc khi mạng/API gián đoạn.
+  - Hỗ trợ song ngữ Việt - Anh tự nhiên: nhận diện giọng nói đa ngôn ngữ tốc độ cao qua Groq Whisper (`whisper-large-v3-turbo`, fallback Faster-Whisper offline) và tự chọn giọng Việt (`vi-VN-HoaiMyNeural`) / Anh (`en-US-JennyNeural`) khi fallback sang `edge-tts`.
+- **Bộ nhớ SQLite bền vững & Đồng bộ Snapshot Google Drive (`riko/memory.py`)**:
+  - Tự chuyển toàn bộ lịch sử hội thoại sang `D:\Aiko\memory\aiko_memory.db` (chế độ WAL + bảng `conversations`, `facts`, `state`).
+  - Tự động phát hiện ổ **Google Drive for Desktop** (`My Drive\Aiko_Memory` / `Drive của tôi\Aiko_Memory`) ngay khi đăng nhập và xuất bản chụp nguyên tử (`SQLite Online Backup` + lưu xoay vòng 14 ngày gần nhất) định kỳ 10 phút/lần khi có ký ức mới và khi tắt máy, đồng thời luôn lưu song song bản dự phòng tại `D:\Aiko_Memory_Backup`.
+
+[PATCH 1.1] Tự Động Cập Nhật Từ GitHub Codespaces Về `D:\Aiko` & Google Drive (OTA Auto-Updater)
+- **Phát triển & Đẩy bản vá 1 lệnh trên Codespaces (`publish.py`, `.gitignore`)**:
+  - Mọi nâng cấp về sau thực hiện trên `/workspaces/riko_project` (GitHub Codespaces). Chạy `uv run python publish.py "Mô tả bản vá"` sẽ tự kiểm tra cú pháp Python + YAML + JS, chặn tuyệt đối các tệp cá nhân (`.env`, `chat_history.json`, `memory/`), rồi đẩy lên nhánh `main` của `oddfish1107/riko_project`.
+- **Bộ tự động kéo bản vá chạy nền trên Windows (`riko/updater.py`, `desktop_main.py`)**:
+  - Tự kiểm tra commit mới trên GitHub 20 giây sau khi bật máy và định kỳ mỗi **5 phút** (kèm nút **"Check for Updates Now (Codespaces)"** trong menu chuột phải System Tray).
+  - Không cần cài `git` trên Windows (tải qua GitHub API, tự gắn token xác thực từ `gh.exe` nếu có).
+  - Cơ chế an toàn 3 lớp: đóng gói bản cũ vào `memory/rollback_last_good.zip` -> kiểm tra `ast.parse` toàn bộ mã mới trước khi chép -> tự chạy ngầm `uv sync` và kiểm tra khởi động (`healthcheck`), tự hoàn tác (rollback) nếu lỗi.
+  - Bảo toàn 100% `.env`, `memory/aiko_memory.db` và `chat_history.json` cá nhân trên máy; ngay khi cập nhật xong sẽ tự đồng bộ snapshot mới nhất sang **`G:\My Drive\Aiko_Memory`** + `D:\Aiko_Memory_Backup` và tự khởi động lại nhẹ dưới System Tray khi Aiko đang không trong cuộc hội thoại.
+
+------------------------------------------------------------------------
+[CHƯA THÊM / SẮP TỚI] TÍNH NĂNG DỰ KIẾN PHÁT TRIỂN
+------------------------------------------------------------------------
+
+[CHƯA THÊM - MỞ RỘNG TƯƠNG LAI]
+- Chạm má / chọc vai (`poke` có phân biệt bộ phận trên cơ thể thay vì chạm chung chung).
+- Ra lệnh thêm nhiều động tác khác bằng giọng nói (vẫy tay, xoay một vòng, cúi chào).
+- Nắm cả hai tay cùng lúc (multi-touch / hoặc kéo luân phiên hai tay gắn biểu cảm đặc biệt).
+========================================================================
+

@@ -3,14 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Riko</title>
+  <title>Aiko</title>
   <link rel="icon" href="data:,">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; font-family: system-ui, sans-serif; }
     #start {
-      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-      font: 20px sans-serif; color: #444; background: rgba(255, 255, 255, 0.8); cursor: pointer;
+      position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+      font-size: 20px; color: #333; background: rgba(255, 255, 255, 0.88); cursor: pointer;
     }
+    #hud {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10;
+      display: none; flex-direction: column; align-items: center; gap: 10px;
+      width: min(560px, calc(100vw - 32px)); pointer-events: none;
+    }
+    #caption {
+      display: none; width: 100%; box-sizing: border-box; padding: 10px 14px; border-radius: 12px;
+      background: rgba(255, 255, 255, 0.9); border: 1px solid #e5e7eb;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08); font-size: 14px; line-height: 1.4; color: #222;
+    }
+    #caption .you { color: #555; margin-bottom: 4px; }
+    #caption .riko { font-weight: 500; color: #111; }
+    #controls {
+      display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.94); border: 1px solid #e5e7eb;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1); pointer-events: auto;
+    }
+    #mic {
+      border: 0; border-radius: 999px; padding: 10px 18px; font-size: 14px; font-weight: 600;
+      cursor: pointer; background: #111827; color: #fff; transition: background 0.15s, transform 0.1s;
+      user-select: none; -webkit-user-select: none; touch-action: none;
+    }
+    #mic.recording { background: #dc2626; transform: scale(1.03); }
+    #mic:disabled { background: #9ca3af; cursor: not-allowed; transform: none; }
+    #wonder {
+      border: 1px solid #d1d5db; border-radius: 999px; padding: 9px 14px; font-size: 13px;
+      font-weight: 500; cursor: pointer; background: #fff; color: #374151; transition: background 0.15s;
+    }
+    #wonder:hover:not(:disabled) { background: #f3f4f6; }
+    #wonder:disabled { color: #9ca3af; cursor: not-allowed; }
+    #flip {
+      border: 1px solid #d1d5db; border-radius: 999px; padding: 9px 14px; font-size: 13px;
+      font-weight: 500; cursor: pointer; background: #fff; color: #374151; transition: background 0.15s;
+    }
+    #flip:hover:not(:disabled) { background: #f3f4f6; }
+    #flip:disabled { color: #9ca3af; cursor: not-allowed; }
+    #bodymap {
+      border: 1px solid #d1d5db; border-radius: 999px; padding: 9px 14px; font-size: 13px;
+      font-weight: 500; cursor: pointer; background: #fff; color: #374151; transition: background 0.15s;
+    }
+    #bodymap:hover { background: #f3f4f6; }
+    #bodymap.on { background: #fde7ef; border-color: #f472b6; color: #9d174d; }
+    #regionTag {
+      position: fixed; z-index: 15; display: none; pointer-events: none; padding: 4px 9px; border-radius: 8px;
+      background: rgba(17, 24, 39, 0.86); color: #fff; font-size: 12px; white-space: nowrap;
+    }
+    #status { font-size: 13px; color: #4b5563; white-space: nowrap; }
   </style>
   <script type="importmap">
     {
@@ -24,13 +71,33 @@
 </head>
 <body>
   <div id="start">Loading...</div>
+  <div id="hud">
+    <div id="caption">
+      <div class="you" id="youText"></div>
+      <div class="riko" id="rikoText"></div>
+    </div>
+    <div id="controls">
+      <button id="mic" type="button">Talk</button>
+      <button id="wonder" type="button" title="Let Aiko wonder out loud">Wonder</button>
+      <button id="flip" type="button" title="Do a backflip (or press B)">Backflip</button>
+      <button id="bodymap" type="button" title="Show body map (or press V)">Body map</button>
+      <span id="status">Ready (hold or click, or Space)</span>
+    </div>
+  </div>
   <audio id="voice"></audio>
+  <div id="regionTag"></div>
 
   <script type="module">
     import * as THREE from 'three';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+    import {
+      VRMLoaderPlugin,
+      VRMUtils,
+      VRMSpringBoneCollider,
+      VRMSpringBoneColliderShapeCapsule,
+      VRMSpringBoneColliderShapePlane,
+    } from '@pixiv/three-vrm';
 
     // ── Scene: white background ──
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -54,34 +121,607 @@
     // ── Load her ──
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
-    const vrm = (await loader.loadAsync('avatar.vrm')).userData.vrm;  // set vrm_model in character_config.yaml
-    VRMUtils.rotateVRM0(vrm);  // older VRM 0.x models face away without this
-    scene.add(vrm.scene);
+    const vrm = (await loader.loadAsync('avatar.vrm')).userData.vrm;
+    VRMUtils.rotateVRM0(vrm);
 
-    // Arms down. VRM 0.x models are mirrored on this axis, so the angle flips.
-    const arm = vrm.meta.metaVersion === '0' ? -1.3 : 1.3;
-    vrm.humanoid.getNormalizedBoneNode('leftUpperArm').rotation.z = -arm;
-    vrm.humanoid.getNormalizedBoneNode('rightUpperArm').rotation.z = arm;
+    const pivot = new THREE.Group();
+    vrm.scene.updateMatrixWorld(true);
+    const hipsNode = vrm.humanoid.getNormalizedBoneNode('hips');
+    const hipsY = hipsNode ? hipsNode.getWorldPosition(new THREE.Vector3()).y : 0.9;
+    vrm.scene.position.y = -hipsY;
+    pivot.position.y = hipsY;
+    pivot.add(vrm.scene);
+    scene.add(pivot);
+    vrm.update(0);
+    pivot.updateMatrixWorld(true);
 
-    // ── Camera: framed by her head height, so short and tall models look the same.
-    //    Drag to rotate, right-drag to move her, scroll to zoom. She glides a little after you let go. ──
-    const headY = vrm.humanoid.getNormalizedBoneNode('head').getWorldPosition(new THREE.Vector3()).y;
+    // ── Measure skeleton in T-pose before posing ──
+    const spine = vrm.humanoid.getNormalizedBoneNode('spine');
+    const chest = vrm.humanoid.getNormalizedBoneNode('chest');
+    const upperChest = vrm.humanoid.getNormalizedBoneNode('upperChest');
+    const neck = vrm.humanoid.getNormalizedBoneNode('neck');
+    const headBone = vrm.humanoid.getNormalizedBoneNode('head');
+    const rawHead = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode('head')) || headBone;
+    const rawHips = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode('hips')) || hipsNode;
+    const fwdSign = vrm.meta.metaVersion === '0' ? -1 : 1;
+
+    const legSides = ['left', 'right'].map((side) => {
+      const upperLeg = vrm.humanoid.getNormalizedBoneNode(side + 'UpperLeg');
+      const lowerLeg = vrm.humanoid.getNormalizedBoneNode(side + 'LowerLeg');
+      const foot = vrm.humanoid.getNormalizedBoneNode(side + 'Foot');
+      const toes = vrm.humanoid.getNormalizedBoneNode(side + 'Toes');
+      const rawUpperLeg = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'UpperLeg')) || upperLeg;
+      const rawLowerLeg = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'LowerLeg')) || lowerLeg;
+      const rawFoot = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'Foot')) || foot;
+      const rawToes = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'Toes')) || toes;
+      return {
+        side,
+        sideSign: side === 'left' ? 1 : -1,
+        upperLeg, lowerLeg, foot, toes,
+        rawUpperLeg, rawLowerLeg, rawFoot, rawToes,
+      };
+    });
+
+    function avgLegWorldPos(key, out) {
+      out.set(0, 0, 0);
+      let n = 0;
+      const tmpP = new THREE.Vector3();
+      for (const l of legSides) {
+        if (l[key]) {
+          l[key].getWorldPosition(tmpP);
+          out.add(tmpP);
+          n += 1;
+        }
+      }
+      if (n > 0) out.divideScalar(n);
+      return out;
+    }
+    const _restFootAvg = avgLegWorldPos('rawFoot', new THREE.Vector3());
+    const _restToeAvg = avgLegWorldPos('rawToes', new THREE.Vector3());
+    const restFootY = _restFootAvg.y;
+    const restToeY = _restToeAvg.y;
+    const restToeZ = _restToeAvg.z;
+
+    const FINGER_WEIGHTS = [
+      ['Index', 'Proximal', 1.0], ['Index', 'Intermediate', 0.85], ['Index', 'Distal', 0.55],
+      ['Middle', 'Proximal', 1.0], ['Middle', 'Intermediate', 0.85], ['Middle', 'Distal', 0.55],
+      ['Ring', 'Proximal', 1.0], ['Ring', 'Intermediate', 0.85], ['Ring', 'Distal', 0.55],
+      ['Little', 'Proximal', 1.0], ['Little', 'Intermediate', 0.85], ['Little', 'Distal', 0.55],
+      ['Thumb', 'Proximal', 0.45], ['Thumb', 'Distal', 0.35],
+    ];
+
+    const armSides = ['left', 'right'].map((side) => {
+      const clavicle = vrm.humanoid.getNormalizedBoneNode(side + 'Shoulder');
+      const upper = vrm.humanoid.getNormalizedBoneNode(side + 'UpperArm');
+      const lower = vrm.humanoid.getNormalizedBoneNode(side + 'LowerArm');
+      const hand = vrm.humanoid.getNormalizedBoneNode(side + 'Hand');
+      const rawLower = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'LowerArm')) || lower;
+      const rawHand = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'Hand')) || hand;
+      const rawPalm = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(side + 'MiddleProximal')) || rawHand;
+
+      const fingers = [];
+      for (const [finger, seg, weight] of FINGER_WEIGHTS) {
+        const bone = vrm.humanoid.getNormalizedBoneNode(side + finger + seg);
+        if (bone) fingers.push({ bone, weight, isThumb: finger === 'Thumb' });
+      }
+
+      const restDirUpper = lower.position.clone().normalize();
+      const restDirLower = hand.position.clone().normalize();
+      const L1 = lower.position.length();
+      const L2 = hand.position.length();
+      const L = L1 + L2;
+      const curlSign = -Math.sign(lower.position.x) || (side === 'left' ? -1 : 1);
+
+      const upperW = upper.getWorldPosition(new THREE.Vector3());
+      const handW = hand.getWorldPosition(new THREE.Vector3());
+      const sideSign = Math.sign(handW.x - upperW.x) || (side === 'left' ? 1 : -1);
+
+      const restOffset = new THREE.Vector3(sideSign * L * 0.16, -L * 0.89, L * 0.12);
+      const recoilOffset = new THREE.Vector3(sideSign * 0.10 * L, -0.30 * L, 0.42 * L);
+      return {
+        side, sideSign, curlSign, clavicle, upper, lower, hand,
+        rawLower, rawHand, rawPalm, fingers,
+        restDirUpper, restDirLower, L1, L2, L,
+        restOffset, recoilOffset,
+        currentOffset: restOffset.clone(),
+        targetOffset: restOffset.clone(),
+        fingerCurl: 0.16,
+        held: false, recoilUntil: 0,
+      };
+    });
+
+    // ── Upgrade VRMC_springBone Colliders & Physics (Zero-Noclip Coat, Skirt, Sleeves & Hair) ──
+    function addCapsuleCollider(bone, tailVec, radius) {
+      if (!bone || !tailVec) return null;
+      const col = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({
+        offset: new THREE.Vector3(0, 0, 0),
+        tail: tailVec.clone(),
+        radius,
+      }));
+      bone.add(col);
+      return col;
+    }
+
+    function setupSpringPhysics() {
+      if (!vrm.springBoneManager) return;
+      const floorCol = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapePlane({
+        offset: new THREE.Vector3(0, 0.005, 0),
+        normal: new THREE.Vector3(0, 1, 0),
+      }));
+      scene.add(floorCol);
+
+      let pelvisCol = null;
+      if (rawHips) {
+        pelvisCol = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({
+          offset: new THREE.Vector3(0, -0.03, 0),
+          tail: new THREE.Vector3(0, 0.06, 0),
+          radius: 0.115,
+        }));
+        rawHips.add(pelvisCol);
+      }
+
+      const legCols = [];
+      for (const l of legSides) {
+        if (l.rawUpperLeg && l.rawLowerLeg) {
+          legCols.push(addCapsuleCollider(l.rawUpperLeg, l.rawLowerLeg.position, 0.084));
+        }
+        if (l.rawLowerLeg && l.rawFoot) {
+          legCols.push(addCapsuleCollider(l.rawLowerLeg, l.rawFoot.position, 0.064));
+        }
+      }
+
+      const armCols = [];
+      for (const a of armSides) {
+        const rUp = (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(a.side + 'UpperArm')) || a.upper;
+        const rLo = a.rawLower;
+        const rHa = a.rawHand;
+        if (rUp && rLo) armCols.push(addCapsuleCollider(rUp, rLo.position, 0.048));
+        if (rLo && rHa) armCols.push(addCapsuleCollider(rLo, rHa.position, 0.036));
+      }
+
+      const lowerBodyGroup = { colliders: [floorCol, pelvisCol, ...legCols].filter(Boolean) };
+      const armFloorGroup = { colliders: [floorCol, ...armCols].filter(Boolean) };
+      const floorOnlyGroup = { colliders: [floorCol] };
+
+      for (const joint of vrm.springBoneManager.joints) {
+        const bname = (joint.bone && joint.bone.name ? joint.bone.name : '').toLowerCase();
+        joint.settings.gravityDir.set(0, -1, 0);
+        if (bname.includes('coatskirt') || bname.includes('skirt')) {
+          joint.colliderGroups = [...joint.colliderGroups, lowerBodyGroup];
+          joint.settings.dragForce = Math.max(joint.settings.dragForce, 0.30);
+          joint.settings.gravityPower = Math.max(joint.settings.gravityPower, 0.18);
+        } else if (bname.includes('sleeve')) {
+          joint.colliderGroups = [...joint.colliderGroups, armFloorGroup];
+          joint.settings.dragForce = Math.max(joint.settings.dragForce, 0.26);
+          joint.settings.gravityPower = Math.max(joint.settings.gravityPower, 0.10);
+        } else if (bname.includes('hair')) {
+          joint.colliderGroups = [...joint.colliderGroups, floorOnlyGroup];
+          joint.settings.gravityPower = Math.max(joint.settings.gravityPower, 0.14);
+        } else if (bname.includes('bust')) {
+          joint.settings.dragForce = Math.max(joint.settings.dragForce, 0.30);
+        }
+      }
+      pivot.updateMatrixWorld(true);
+      vrm.springBoneManager.setInitState();
+      vrm.springBoneManager.reset();
+    }
+    setupSpringPhysics();
+
+    // ── Ground Contact Shadow (gives depth & floor impact feedback against white backdrop) ──
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sCtx = shadowCanvas.getContext('2d');
+    const sGrad = sCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    sGrad.addColorStop(0.0, 'rgba(17, 24, 39, 0.30)');
+    sGrad.addColorStop(0.48, 'rgba(17, 24, 39, 0.14)');
+    sGrad.addColorStop(1.0, 'rgba(17, 24, 39, 0.0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 128, 128);
+    const contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.68, 0.54),
+      new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(shadowCanvas),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.84,
+      }),
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.set(0, 0.001, 0);
+    scene.add(contactShadow);
+
+    function updateContactShadow() {
+      if (rawHips) {
+        rawHips.getWorldPosition(_vA);
+        contactShadow.position.x = _vA.x;
+        contactShadow.position.z = _vA.z;
+      } else {
+        contactShadow.position.x = pivot.position.x;
+        contactShadow.position.z = pivot.position.z;
+      }
+      avgLegWorldPos('rawFoot', _footAvg);
+      avgLegWorldPos('rawToes', _toeAvg);
+      const minClear = Math.max(0, Math.min(_footAvg.y - restFootY, _toeAvg.y - restToeY));
+      const squatAmt = minClear < 0.015 ? THREE.MathUtils.clamp((hipsY - pivot.position.y) / 0.30, 0, 1) : 0;
+      const airAmt = THREE.MathUtils.clamp(minClear / 0.62, 0, 1);
+      const s = (1 + 0.24 * squatAmt) * (1 - 0.40 * airAmt);
+      contactShadow.scale.set(s, s, 1);
+      contactShadow.material.opacity = THREE.MathUtils.clamp((0.82 + 0.18 * squatAmt) * (1 - 0.65 * airAmt), 0.12, 1.0);
+    }
+
+    // ── Patch 0.6.3: hands/elbows cannot pass through the skirt or legs ──
+    // The skirt volume is measured from the model's own skirt spring-bone chain (in hips/pivot space),
+    // then hand & elbow targets are projected out of an elliptical skirt profile + thigh/shin capsules.
+    const skirtPts = [];
+    let skirtTop = 0, skirtHem = -0.6;
+    (function measureSkirt() {
+      if (!vrm.springBoneManager) return;
+      pivot.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      for (const j of vrm.springBoneManager.joints) {
+        const n = ((j.bone && j.bone.name) || '').toLowerCase();
+        if (!n.includes('skirt')) continue;
+        for (const o of [j.bone, j.child]) {
+          if (!o) continue;
+          o.getWorldPosition(v);
+          pivot.worldToLocal(v);
+          skirtPts.push({ x: Math.abs(v.x), y: v.y, z: v.z });
+        }
+      }
+      if (skirtPts.length) {
+        skirtTop = Math.max(...skirtPts.map((p) => p.y));
+        skirtHem = Math.min(...skirtPts.map((p) => p.y));
+      }
+      console.info('[skirt] points', skirtPts.length, 'top', skirtTop.toFixed(3), 'hem', skirtHem.toFixed(3));
+    })();
+
+    const _pA = new THREE.Vector3(), _pB = new THREE.Vector3(), _pC = new THREE.Vector3();
+    const _pD = new THREE.Vector3(), _pE = new THREE.Vector3(), _pF = new THREE.Vector3();
+
+    function skirtProfileAt(yq) {
+      let rx = 0, zf = -Infinity, zb = Infinity, n = 0;
+      for (let w = 0.16; n === 0 && w < 2; w *= 2) {
+        for (const p of skirtPts) {
+          if (Math.abs(p.y - yq) < w) {
+            rx = Math.max(rx, p.x);
+            zf = Math.max(zf, p.z);
+            zb = Math.min(zb, p.z);
+            n++;
+          }
+        }
+      }
+      return { rx: Math.max(rx, 0.10), zc: 0.5 * (zf + zb), rz: Math.max(0.5 * (zf - zb), 0.09) };
+    }
+
+    function pushOutOfCapsule(p, a, b, R) {
+      _pD.subVectors(b, a);
+      const len2 = _pD.lengthSq();
+      const t = len2 > 1e-8 ? THREE.MathUtils.clamp(_pE.subVectors(p, a).dot(_pD) / len2, 0, 1) : 0;
+      _pE.copy(a).addScaledVector(_pD, t);
+      _pF.subVectors(p, _pE);
+      const d = _pF.length();
+      if (d < R && d > 1e-5) p.addScaledVector(_pF, (R - d) / d);
+    }
+
+    function pushOutOfBody(p, margin) {
+      if (skirtPts.length) {
+        pivot.worldToLocal(_pA.copy(p));
+        const band = 0.07;
+        const yTop = skirtTop + 0.02;
+        const w = smoothstep((yTop - _pA.y) / band) * smoothstep((_pA.y - skirtHem) / band);
+        if (w > 0) {
+          const pr = skirtProfileAt(_pA.y);
+          const rx = pr.rx + margin, rz = pr.rz + margin;
+          let dx = _pA.x;
+          const dz = _pA.z - pr.zc;
+          if (Math.abs(dx) < 1e-3 && Math.abs(dz) < 1e-3) dx = 1e-3;
+          const e = Math.hypot(dx / rx, dz / rz);
+          if (e < 1) {
+            const k = 1 + (1 / e - 1) * w;
+            _pA.x = dx * k;
+            _pA.z = pr.zc + dz * k;
+            p.copy(pivot.localToWorld(_pA));
+          }
+        }
+      }
+      for (const l of legSides) {
+        if (!l.rawUpperLeg || !l.rawLowerLeg || !l.rawFoot) continue;
+        l.rawUpperLeg.getWorldPosition(_pA);
+        l.rawLowerLeg.getWorldPosition(_pB);
+        l.rawFoot.getWorldPosition(_pC);
+        pushOutOfCapsule(p, _pA, _pB, 0.09 + margin);
+        pushOutOfCapsule(p, _pB, _pC, 0.07 + margin);
+      }
+    }
+
+    // ── Patch 0.7: Human body map (touch regions bound to the VRM humanoid skeleton) ──
+    const BODY_REGIONS = {
+      hair:       { label: 'Hair strand',   group: 'loved' },
+      hair_top:   { label: 'Top of head',   group: 'loved' },
+      forehead:   { label: 'Forehead',      group: 'friendly' },
+      cheek:      { label: 'Cheek',         group: 'ticklish' },
+      nose:       { label: 'Nose',          group: 'shy' },
+      mouth:      { label: 'Lips',          group: 'shy' },
+      chin:       { label: 'Chin',          group: 'shy' },
+      ear:        { label: 'Ear',           group: 'ticklish' },
+      eye:        { label: 'Eye',           group: 'protect' },
+      neck:       { label: 'Neck',          group: 'ticklish' },
+      shoulder:   { label: 'Shoulder',      group: 'friendly' },
+      upper_arm:  { label: 'Upper arm',     group: 'friendly' },
+      forearm:    { label: 'Forearm',       group: 'friendly' },
+      hand:       { label: 'Hand',          group: 'friendly' },
+      upper_back: { label: 'Upper back',    group: 'friendly' },
+      lower_back: { label: 'Lower back',    group: 'shy' },
+      belly:      { label: 'Belly',         group: 'ticklish' },
+      chest:      { label: 'Chest',         group: 'boundary' },
+      pelvis:     { label: 'Pelvis (front)', group: 'boundary' },
+      hips:       { label: 'Hips (back)',   group: 'boundary' },
+      thigh:      { label: 'Thigh',         group: 'shy' },
+      shin:       { label: 'Shin',          group: 'shy' },
+      foot:       { label: 'Foot',          group: 'ticklish' },
+    };
+    const GROUP_COLORS = { loved: 0xff6fa8, friendly: 0x4ade80, shy: 0xfacc15, ticklish: 0x22d3ee, boundary: 0xef4444, protect: 0xf97316 };
+    const rbone = (n) => (vrm.humanoid.getRawBoneNode && vrm.humanoid.getRawBoneNode(n)) || vrm.humanoid.getNormalizedBoneNode(n);
+
+    // Head-local anchors (measured from the eye bones so they fit any VRM face)
+    const headAnchors = (() => {
+      rawHead.updateWorldMatrix(true, false);
+      const tmp = new THREE.Vector3();
+      const eyeLocal = (bone, fb) => {
+        if (!bone) return fb.clone();
+        bone.getWorldPosition(tmp);
+        return rawHead.worldToLocal(tmp.clone());
+      };
+      const eyeL = eyeLocal(rbone('leftEye'), new THREE.Vector3(0.032, 0.05, 0.075));
+      const eyeR = eyeLocal(rbone('rightEye'), new THREE.Vector3(-0.032, 0.05, 0.075));
+      const mid = eyeL.clone().add(eyeR).multiplyScalar(0.5);
+      const off = (v, x, y, z) => new THREE.Vector3(v.x + x, v.y + y, v.z + z);
+      const sL = Math.sign(eyeL.x) || 1, sR = Math.sign(eyeR.x) || -1;
+      return {
+        eyeL, eyeR, mid,
+        cheekL: off(eyeL, 0.004 * sL, -0.046, 0.012),
+        cheekR: off(eyeR, 0.004 * sR, -0.046, 0.012),
+        nose: off(mid, 0, -0.038, 0.02),
+        spheres: [
+          { id: 'hair_top', c: new THREE.Vector3(0, 0.09, -0.005), r: 0.075 },
+          { id: 'forehead', c: off(mid, 0, 0.058, 0.012), r: 0.045 },
+          { id: 'cheek', side: 'L', c: off(eyeL, 0.004 * sL, -0.046, 0.012), r: 0.04 },
+          { id: 'cheek', side: 'R', c: off(eyeR, 0.004 * sR, -0.046, 0.012), r: 0.04 },
+          { id: 'nose', c: off(mid, 0, -0.038, 0.02), r: 0.02 },
+          { id: 'mouth', c: off(mid, 0, -0.085, 0.012), r: 0.028 },
+          { id: 'chin', c: off(mid, 0, -0.125, 0.004), r: 0.03 },
+          { id: 'ear', side: 'L', c: off(eyeL, 0.048 * sL, -0.012, -0.048), r: 0.03 },
+          { id: 'ear', side: 'R', c: off(eyeR, 0.048 * sR, -0.012, -0.048), r: 0.03 },
+          { id: 'eye', side: 'L', c: eyeL.clone(), r: 0.016 },
+          { id: 'eye', side: 'R', c: eyeR.clone(), r: 0.016 },
+        ],
+      };
+    })();
+
+    const bodyShapes = [];
+    (function buildBodyShapes() {
+      const mk = (o) => bodyShapes.push({ a: new THREE.Vector3(), b: new THREE.Vector3(), side: '', ...o });
+      for (const s of headAnchors.spheres) mk({ kind: 'sphere', id: s.id, side: s.side || '', local: s.c, r: s.r, debug: true });
+      const seg = (id, nameA, nameB, r, extra = {}) => {
+        const A = rbone(nameA), B = nameB ? rbone(nameB) : null;
+        if (A && (B || extra.extend)) mk({ kind: 'seg', id, boneA: A, boneB: B, r, debug: true, ...extra });
+      };
+      seg('neck', 'neck', 'head', 0.045);
+      seg('torso_hips', 'hips', 'spine', 0.15, { front: 'pelvis', back: 'hips' });
+      seg('torso_waist', 'spine', 'chest', 0.13, { front: 'belly', back: 'lower_back' });
+      seg('torso_upper', 'chest', 'neck', 0.135, { front: 'chest', back: 'upper_back' });
+      for (const [side, tag] of [['left', 'L'], ['right', 'R']]) {
+        seg('shoulder', side + 'Shoulder', side + 'UpperArm', 0.055, { side: tag });
+        seg('upper_arm', side + 'UpperArm', side + 'LowerArm', 0.05, { side: tag });
+        seg('forearm', side + 'LowerArm', side + 'Hand', 0.042, { side: tag });
+        const tip = rbone(side + 'MiddleDistal');
+        seg('hand', side + 'Hand', tip ? side + 'MiddleDistal' : null, 0.05, { side: tag, extend: tip ? null : rbone(side + 'LowerArm') });
+        seg('thigh', side + 'UpperLeg', side + 'LowerLeg', 0.09, { side: tag });
+        seg('shin', side + 'LowerLeg', side + 'Foot', 0.065, { side: tag });
+        seg('foot', side + 'Foot', side + 'Toes', 0.05, { side: tag });
+      }
+      const seen = new Set();
+      if (vrm.springBoneManager) {
+        for (const j of vrm.springBoneManager.joints) {
+          const n = ((j.bone && j.bone.name) || '').toLowerCase();
+          if (!j.bone || !n.includes('hair') || seen.has(j.bone)) continue;
+          seen.add(j.bone);
+          mk({ kind: 'seg', id: 'hair', boneA: j.bone, boneB: null, r: 0.035, debug: false });
+        }
+      }
+      console.info('[bodymap] shapes', bodyShapes.length, 'hair points', seen.size);
+    })();
+
+    function updateBodyShapes() {
+      rawHead.updateWorldMatrix(true, false);
+      for (const s of bodyShapes) {
+        if (s.kind === 'sphere') {
+          s.a.copy(s.local);
+          rawHead.localToWorld(s.a);
+          s.b.copy(s.a);
+        } else {
+          s.boneA.getWorldPosition(s.a);
+          if (s.boneB) {
+            s.boneB.getWorldPosition(s.b);
+          } else if (s.extend) {
+            s.extend.getWorldPosition(s.b);
+            s.b.subVectors(s.a, s.b);
+            if (s.b.lengthSq() > 1e-8) s.b.normalize().multiplyScalar(0.085);
+            s.b.add(s.a);
+          } else {
+            s.b.copy(s.a);
+          }
+        }
+      }
+    }
+
+    const _cr = { v: new THREE.Vector3(), w0: new THREE.Vector3(), p: new THREE.Vector3(), q: new THREE.Vector3(), res: { dist: 0, s: 0, t: 0 } };
+    function closestRaySegment(ray, A, B) {
+      const u = ray.direction;
+      _cr.v.subVectors(B, A);
+      _cr.w0.subVectors(ray.origin, A);
+      const b = u.dot(_cr.v), c = _cr.v.dot(_cr.v), d = u.dot(_cr.w0), e = _cr.v.dot(_cr.w0);
+      let t, s;
+      if (c < 1e-10) {
+        t = 0;
+        s = -d;
+      } else {
+        const den = c - b * b;
+        t = den > 1e-10 ? (e - b * d) / den : 0;
+        t = THREE.MathUtils.clamp(t, 0, 1);
+        s = t * b - d;
+      }
+      if (s < 0) {
+        s = 0;
+        t = c > 1e-10 ? THREE.MathUtils.clamp(e / c, 0, 1) : 0;
+      }
+      _cr.p.copy(ray.origin).addScaledVector(u, s);
+      _cr.q.copy(A).addScaledVector(_cr.v, t);
+      _cr.res.dist = _cr.p.distanceTo(_cr.q);
+      _cr.res.s = s;
+      _cr.res.t = t;
+      return _cr.res;
+    }
+
+    const _bodyRay = new THREE.Raycaster();
+    const _bodyNdc = new THREE.Vector2();
+    const _bodyQ = new THREE.Quaternion();
+    const _bodyD = new THREE.Vector3();
+    function pickBodyRegion(clientX, clientY) {
+      const r = renderer.domElement.getBoundingClientRect();
+      _bodyNdc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+      _bodyRay.setFromCamera(_bodyNdc, camera);
+      updateBodyShapes();
+      let best = null, bestS = Infinity;
+      for (const s of bodyShapes) {
+        const res = closestRaySegment(_bodyRay.ray, s.a, s.b);
+        if (res.dist > s.r) continue;
+        const sEntry = Math.max(0, res.s - Math.sqrt(Math.max(0, s.r * s.r - res.dist * res.dist)));
+        if (sEntry < bestS) {
+          bestS = sEntry;
+          best = { shape: s, t: res.t, sEntry };
+        }
+      }
+      if (!best) return null;
+      const s = best.shape;
+      const entry = _bodyRay.ray.at(best.sEntry, new THREE.Vector3());
+      let id = s.id, front = null;
+      if (s.front) {
+        _bodyD.copy(entry).sub(_cr.q.copy(s.a).lerp(s.b, best.t));
+        pivot.getWorldQuaternion(_bodyQ).invert();
+        _bodyD.applyQuaternion(_bodyQ);
+        front = _bodyD.z >= 0;
+        id = front ? s.front : s.back;
+      }
+      const def = BODY_REGIONS[id] || { label: id, group: 'friendly' };
+      return { id, side: s.side, label: def.label, group: def.group, front, point: entry, shape: s };
+    }
+    window.aikoBody = { pick: pickBodyRegion, regions: BODY_REGIONS };
+
+    // Debug overlay (press V or use the Body map button)
+    const bodyDebug = { on: false, hover: null };
+    const debugGroup = new THREE.Group();
+    debugGroup.visible = false;
+    scene.add(debugGroup);
+    const dbgSphere = new THREE.SphereGeometry(1, 10, 8);
+    const dbgMat = {}, dbgHot = {};
+    for (const [g, col] of Object.entries(GROUP_COLORS)) {
+      dbgMat[g] = new THREE.MeshBasicMaterial({ color: col, wireframe: true, transparent: true, opacity: 0.42, depthTest: false });
+      dbgHot[g] = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.55, depthTest: false });
+    }
+    for (const s of bodyShapes) {
+      if (!s.debug) continue;
+      const g = (BODY_REGIONS[s.id] || BODY_REGIONS[s.front] || { group: 'friendly' }).group;
+      s.dbg = { group: g };
+      s.dbg.m1 = new THREE.Mesh(dbgSphere, dbgMat[g]);
+      s.dbg.m2 = new THREE.Mesh(dbgSphere, dbgMat[g]);
+      s.dbg.m1.scale.setScalar(s.r);
+      s.dbg.m2.scale.setScalar(s.r);
+      s.dbg.line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: GROUP_COLORS[g], depthTest: false, transparent: true, opacity: 0.7 }));
+      s.dbg.line.frustumCulled = false;
+      for (const o of [s.dbg.m1, s.dbg.m2, s.dbg.line]) { o.renderOrder = 998; debugGroup.add(o); }
+    }
+    const hairShapes = bodyShapes.filter((s) => s.id === 'hair');
+    const hairPts = new THREE.Points(
+      new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(Math.max(1, hairShapes.length) * 3), 3)),
+      new THREE.PointsMaterial({ color: GROUP_COLORS.loved, size: 0.03, depthTest: false, transparent: true, opacity: 0.85 }),
+    );
+    hairPts.frustumCulled = false;
+    hairPts.renderOrder = 998;
+    debugGroup.add(hairPts);
+
+    function updateBodyDebug() {
+      updateBodyShapes();
+      for (const s of bodyShapes) {
+        if (!s.dbg) continue;
+        const hot = bodyDebug.hover === s;
+        s.dbg.m1.material = s.dbg.m2.material = hot ? dbgHot[s.dbg.group] : dbgMat[s.dbg.group];
+        s.dbg.m1.position.copy(s.a);
+        s.dbg.m2.position.copy(s.b);
+        const pos = s.dbg.line.geometry.attributes.position;
+        pos.setXYZ(0, s.a.x, s.a.y, s.a.z);
+        pos.setXYZ(1, s.b.x, s.b.y, s.b.z);
+        pos.needsUpdate = true;
+      }
+      const hp = hairPts.geometry.attributes.position;
+      hairShapes.forEach((s, i) => hp.setXYZ(i, s.a.x, s.a.y, s.a.z));
+      hp.needsUpdate = true;
+    }
+
+    function setBodyDebug(on) {
+      bodyDebug.on = on;
+      debugGroup.visible = on;
+      document.getElementById('bodymap').classList.toggle('on', on);
+      if (!on) {
+        bodyDebug.hover = null;
+        document.getElementById('regionTag').style.display = 'none';
+      }
+    }
+    document.getElementById('bodymap').addEventListener('click', () => setBodyDebug(!bodyDebug.on));
+    addEventListener('keydown', (e) => {
+      if (e.code === 'KeyV' && !e.repeat && document.getElementById('hud').style.display !== 'none') setBodyDebug(!bodyDebug.on);
+    });
+    addEventListener('pointermove', (e) => {
+      if (!bodyDebug.on) return;
+      const hit = pickBodyRegion(e.clientX, e.clientY);
+      const tag = document.getElementById('regionTag');
+      bodyDebug.hover = hit ? hit.shape : null;
+      if (hit) {
+        tag.textContent = `${hit.label}${hit.side ? ' (' + hit.side + ')' : ''} \u00b7 ${hit.group}`;
+        tag.style.left = (e.clientX + 14) + 'px';
+        tag.style.top = (e.clientY + 14) + 'px';
+        tag.style.display = 'block';
+      } else {
+        tag.style.display = 'none';
+      }
+    });
+
+    // ── Camera & 3D Eye Gaze Target ──
+    const headY = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y : 1.5;
     camera.position.set(0, headY * 0.94, headY * 1.37);
+    const lookTarget = new THREE.Object3D();
+    lookTarget.position.set(0, headY * 0.94, headY * 1.37);
+    scene.add(lookTarget);
+    if (vrm.lookAt) vrm.lookAt.target = lookTarget;
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, headY * 0.9, 0);
     controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     controls.minDistance = 0.5;
     controls.maxDistance = 5;
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;  // lower = longer glide
+    controls.dampingFactor = 0.08;
 
-    // ── Lip sync: her mouth opens with the loudness of her voice ──
+    // ── Lip sync (5-vowel spectral energy + loudness) ──
     const voice = document.getElementById('voice');
     const audioCtx = new AudioContext();
     const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 512;
     audioCtx.createMediaElementSource(voice).connect(analyser);
     analyser.connect(audioCtx.destination);
     const samples = new Float32Array(analyser.fftSize);
+    const freqData = new Uint8Array(analyser.frequencyBinCount);
+    const vowelLevels = { Fcl_MTH_A: 0, Fcl_MTH_I: 0, Fcl_MTH_U: 0, Fcl_MTH_E: 0, Fcl_MTH_O: 0 };
 
     function loudness() {
       analyser.getFloatTimeDomainData(samples);
@@ -90,41 +730,1845 @@
       return Math.sqrt(sum / samples.length);
     }
 
-    // ── Ask Python for her next line, tell it when she is done ──
-    voice.onended = voice.onerror = () => fetch('/done', { method: 'POST' });
+    function updateVowels(openAmt, dt) {
+      analyser.getByteFrequencyData(freqData);
+      let low = 0, mid = 0, high = 0;
+      for (let i = 2; i <= 7; i++) low += freqData[i];
+      for (let i = 8; i <= 22; i++) mid += freqData[i];
+      for (let i = 23; i <= 52; i++) high += freqData[i];
+      const total = low + mid + high + 1e-3;
+      const rLow = low / total, rMid = mid / total, rHigh = high / total;
 
-    async function checkForVoice() {
-      try {
-        const { audio } = await (await fetch('/next')).json();
-        if (audio) {
-          voice.src = audio;
-          await voice.play();
-        }
-      } catch { /* Python is not running; keep asking */ }
+      const raw = {
+        Fcl_MTH_A: openAmt * (0.35 + rMid * 0.85),
+        Fcl_MTH_I: openAmt * (rHigh * 0.95),
+        Fcl_MTH_U: openAmt * (rLow * 0.70),
+        Fcl_MTH_E: openAmt * (rMid * 0.45 + rHigh * 0.45),
+        Fcl_MTH_O: openAmt * (rLow * 0.85 + rMid * 0.25),
+      };
+      const sum = raw.Fcl_MTH_A + raw.Fcl_MTH_I + raw.Fcl_MTH_U + raw.Fcl_MTH_E + raw.Fcl_MTH_O;
+      const cap = openAmt * 1.05;
+      const scale = sum > cap && sum > 1e-5 ? cap / sum : 1;
+      const vDamp = 1 - Math.exp(-18 * Math.min(dt, 0.05));
+      for (const k in vowelLevels) {
+        vowelLevels[k] += (raw[k] * scale - vowelLevels[k]) * vDamp;
+      }
     }
 
-    // Browsers only allow sound after a click, so wait for one.
+    // ── Browser microphone capture -> POST /audio ──
+    const hud = document.getElementById('hud');
+    const micBtn = document.getElementById('mic');
+    const wonderBtn = document.getElementById('wonder');
+    const flipBtn = document.getElementById('flip');
+    const statusEl = document.getElementById('status');
+    const captionEl = document.getElementById('caption');
+    const youTextEl = document.getElementById('youText');
+    const rikoTextEl = document.getElementById('rikoText');
+
+    let micStream = null;
+    let recorder = null;
+    let chunks = [];
+    let pressTime = 0;
+    let stopRecTimer = 0;
+    let isRecording = false;
+    let isUploading = false;
+    let serverStatus = 'ready';
+    let blockedAudioUrl = null;
+
+    const STATUS_LABELS = {
+      ready: 'Ready (hold or click, or Space)',
+      transcribing: 'Listening...',
+      thinking: 'Thinking...',
+      voicing: 'Generating voice...',
+      speaking: 'Speaking...',
+    };
+
+    function updateUi() {
+      if (isRecording) {
+        micBtn.textContent = 'Stop & Send';
+        micBtn.classList.add('recording');
+        micBtn.disabled = false;
+        wonderBtn.disabled = true;
+        statusEl.textContent = 'Recording...';
+        return;
+      }
+      micBtn.classList.remove('recording');
+      micBtn.textContent = 'Talk';
+      if (isUploading) {
+        micBtn.disabled = true;
+        wonderBtn.disabled = true;
+        statusEl.textContent = 'Sending audio...';
+        return;
+      }
+      micBtn.disabled = serverStatus !== 'ready';
+      wonderBtn.disabled = serverStatus !== 'ready';
+      flipBtn.disabled = flipState.active;
+      statusEl.textContent = blockedAudioUrl
+        ? 'Audio blocked — click anywhere to hear Aiko'
+        : (STATUS_LABELS[serverStatus] || serverStatus);
+    }
+
+    async function ensureMic() {
+      if (micStream) return micStream;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Microphone API unavailable (requires HTTPS or localhost)');
+      }
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      return micStream;
+    }
+
+    function pickMimeType() {
+      const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      return types.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+    }
+
+    async function startRecording() {
+      if (isRecording || isUploading || serverStatus !== 'ready') return;
+      if (stopRecTimer) {
+        clearTimeout(stopRecTimer);
+        stopRecTimer = 0;
+      }
+      try {
+        const stream = await ensureMic();
+        chunks = [];
+        const mimeType = pickMimeType();
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunks.push(e.data);
+        };
+        recorder.onstop = async () => {
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          chunks = [];
+          if (blob.size === 0) {
+            updateUi();
+            return;
+          }
+          isUploading = true;
+          updateUi();
+          try {
+            const res = await fetch('/audio', {
+              method: 'POST',
+              headers: { 'Content-Type': blob.type || 'application/octet-stream' },
+              body: blob,
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          } catch (err) {
+            statusEl.textContent = `Upload failed: ${err.message}`;
+          } finally {
+            isUploading = false;
+            updateUi();
+          }
+        };
+        recorder.start();
+        isRecording = true;
+        pressTime = Date.now();
+        lastInteractionAt = performance.now();
+        idleCuriosityCount = 0;
+        updateUi();
+      } catch (err) {
+        statusEl.textContent = `Mic error: ${err.message}`;
+      }
+    }
+
+    function stopRecording() {
+      if (!isRecording || !recorder) return;
+      isRecording = false;
+      updateUi();
+      const activeRecorder = recorder;
+      if (stopRecTimer) clearTimeout(stopRecTimer);
+      stopRecTimer = setTimeout(() => {
+        stopRecTimer = 0;
+        if (activeRecorder && activeRecorder.state !== 'inactive') activeRecorder.stop();
+      }, 250);  // keep recording slightly past release so final syllable isn't clipped
+    }
+
+    micBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (isRecording) stopRecording(); else startRecording();
+    });
+    micBtn.addEventListener('pointerup', () => {
+      if (isRecording && Date.now() - pressTime > 400) stopRecording();
+    });
+    addEventListener('keydown', (e) => {
+      if (e.code !== 'Space' || e.repeat || hud.style.display === 'none') return;
+      e.preventDefault();
+      if (isRecording) stopRecording(); else startRecording();
+    });
+    addEventListener('keyup', (e) => {
+      if (e.code !== 'Space' || hud.style.display === 'none') return;
+      if (isRecording && Date.now() - pressTime > 400) stopRecording();
+    });
+
+    // ── 57-Morph Component Facial Engine, Pose Sync & Curiosity Trigger ──
+    const morphMeshes = [];
+    vrm.scene.traverse((obj) => {
+      if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+        morphMeshes.push(obj);
+      }
+    });
+    function hasMorph(name) {
+      return morphMeshes.some((m) => m.morphTargetDictionary[name] !== undefined);
+    }
+    function setMorph(name, val) {
+      for (const m of morphMeshes) {
+        const idx = m.morphTargetDictionary[name];
+        if (idx !== undefined) m.morphTargetInfluences[idx] = val;
+      }
+    }
+    const hasRichMorphs = hasMorph('Fcl_BRW_Fun') && hasMorph('Fcl_MTH_Small');
+
+    // ── Patch 0.7: procedural blush shader (cheeks + faint nose bridge), skinned overlay on the face mesh ──
+    const faceSkin = morphMeshes.find((m) => m.isSkinnedMesh && m.morphTargetDictionary && m.morphTargetDictionary['Fcl_BRW_Fun'] !== undefined);
+    const blush = { cur: 0, force: -1 };
+    const blushUniforms = {
+      uC: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] },
+      uR: { value: [0.042, 0.042, 0.024] },
+      uW: { value: [1.0, 1.0, 0.45] },
+      uI: { value: 0 },
+      uColor: { value: new THREE.Vector3(1.0, 0.42, 0.5) },
+    };
+    let blushMesh = null;
+    if (faceSkin) {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: blushUniforms,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        vertexShader: `
+          #include <common>
+          #include <skinning_pars_vertex>
+          varying vec3 vP;
+          void main() {
+            #include <skinbase_vertex>
+            #include <begin_vertex>
+            #include <skinning_vertex>
+            vP = transformed;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+          }`,
+        fragmentShader: `
+          uniform vec3 uC[3];
+          uniform float uR[3];
+          uniform float uW[3];
+          uniform float uI;
+          uniform vec3 uColor;
+          varying vec3 vP;
+          void main() {
+            float a = 0.0;
+            for (int i = 0; i < 3; i++) {
+              vec3 d = vP - uC[i];
+              d.y *= 1.35;
+              float k = 1.0 - smoothstep(0.0, uR[i], length(d));
+              a = max(a, k * k * (3.0 - 2.0 * k) * uW[i]);
+            }
+            a *= uI * 0.62;
+            if (a < 0.004) discard;
+            gl_FragColor = vec4(uColor, a);
+          }`,
+      });
+      blushMesh = new THREE.SkinnedMesh(faceSkin.geometry, mat);
+      blushMesh.bind(faceSkin.skeleton, faceSkin.bindMatrix);
+      blushMesh.position.copy(faceSkin.position);
+      blushMesh.quaternion.copy(faceSkin.quaternion);
+      blushMesh.scale.copy(faceSkin.scale);
+      blushMesh.frustumCulled = false;
+      blushMesh.renderOrder = (faceSkin.renderOrder || 0) + 3;
+      blushMesh.visible = false;
+      faceSkin.parent.add(blushMesh);
+    }
+    console.info('[blush] overlay', !!blushMesh);
+
+    const BLUSH_BY_MOOD = {
+      neutral: 0, curious: 0.10, puzzled: 0.05, smug: 0.12, pout: 0.35, wink: 0.20, shocked: 0.25,
+      shy: 0.85, happy: 0.30, relaxed: 0.15, angry: 0.30, sad: 0, surprised: 0.15,
+    };
+    const _bw = new THREE.Vector3();
+    function updateBlush(activeMood, dt) {
+      if (!blushMesh) return;
+      const now = performance.now();
+      let target = BLUSH_BY_MOOD[activeMood] || 0;
+      if (patSession.active) target = Math.max(target, patSession.roughScore > 0.75 ? 0.30 : 0.60);
+      else if (now < patSession.afterglowUntil) target = Math.max(target, 0.40);
+      if (held) target = Math.max(target, 0.45);
+      if (flipState.active) {
+        target = Math.max(target, 0.35);
+      } else if (flipState.landedAt > 0) {
+        const ps = (now - flipState.landedAt) / 1000;
+        if (ps < 4) target = Math.max(target, 0.45 * (1 - smoothstep(ps / 4)));
+      }
+      if (blush.force >= 0) target = blush.force;
+      const rate = target > blush.cur ? 3.0 : 1.1;
+      blush.cur += (target - blush.cur) * (1 - Math.exp(-rate * Math.min(dt, 0.05)));
+      blushUniforms.uI.value = blush.cur;
+      blushMesh.visible = blush.cur > 0.01;
+      if (!blushMesh.visible) return;
+      rawHead.updateWorldMatrix(true, false);
+      faceSkin.updateWorldMatrix(true, false);
+      const anchors = [headAnchors.cheekL, headAnchors.cheekR, headAnchors.nose];
+      for (let i = 0; i < 3; i++) {
+        _bw.copy(anchors[i]);
+        rawHead.localToWorld(_bw);
+        faceSkin.worldToLocal(_bw);
+        blushUniforms.uC.value[i].copy(_bw);
+      }
+    }
+    window.aikoBlush = (v) => { blush.force = (typeof v === 'number') ? v : -1; };
+    addEventListener('keydown', (e) => {
+      if (e.code === 'KeyH' && !e.repeat) blush.force = blush.force >= 0 ? -1 : 1;
+    });
+
+    const RICH_MOODS = {
+      neutral: { upper: {}, mouth: {} },
+      curious: {
+        upper: { Fcl_BRW_Surprised: 0.45, Fcl_BRW_Fun: 0.25, Fcl_EYE_Spread: 0.55 },
+        mouth: { Fcl_MTH_Small: 0.42, Fcl_MTH_Up: 0.15 },
+      },
+      puzzled: {
+        upper: { Fcl_BRW_Sorrow: 0.45, Fcl_BRW_Surprised: 0.35, Fcl_EYE_Spread: 0.25 },
+        mouth: { Fcl_MTH_Small: 0.35, Fcl_MTH_Down: 0.25 },
+      },
+      smug: {
+        upper: { Fcl_BRW_Fun: 0.55, Fcl_EYE_Fun: 0.45 },
+        mouth: { Fcl_MTH_SkinFung_L: 0.65, Fcl_HA_Fung1: 0.45, Fcl_MTH_Fun: 0.30 },
+      },
+      pout: {
+        upper: { Fcl_BRW_Angry: 0.40, Fcl_BRW_Sorrow: 0.30, Fcl_EYE_Angry: 0.25 },
+        mouth: { Fcl_MTH_Down: 0.65, Fcl_MTH_Small: 0.30 },
+      },
+      wink: {
+        upper: { Fcl_BRW_Joy: 0.50, Fcl_EYE_Close_L: 1.0, Fcl_EYE_Fun: 0.25 },
+        mouth: { Fcl_MTH_Joy: 0.60, Fcl_MTH_Up: 0.25 },
+      },
+      shocked: {
+        upper: { Fcl_BRW_Surprised: 0.85, Fcl_EYE_Surprised: 0.70, Fcl_EYE_Highlight_Hide: 0.85 },
+        mouth: { Fcl_MTH_Small: 0.45, Fcl_MTH_Surprised: 0.35 },
+      },
+      shy: {
+        upper: { Fcl_BRW_Sorrow: 0.30, Fcl_BRW_Fun: 0.25, Fcl_EYE_Fun: 0.35 },
+        mouth: { Fcl_MTH_Up: 0.25, Fcl_MTH_Small: 0.30 },
+      },
+      happy: {
+        upper: { Fcl_BRW_Joy: 0.55, Fcl_EYE_Joy: 0.68 },
+        mouth: { Fcl_MTH_Joy: 0.72, Fcl_MTH_Up: 0.22 },
+      },
+      relaxed: {
+        upper: { Fcl_BRW_Fun: 0.40, Fcl_EYE_Fun: 0.45 },
+        mouth: { Fcl_MTH_Fun: 0.45, Fcl_MTH_Up: 0.15 },
+      },
+      angry: {
+        upper: { Fcl_BRW_Angry: 0.80, Fcl_EYE_Angry: 0.75 },
+        mouth: { Fcl_MTH_Angry: 0.70, Fcl_MTH_Down: 0.25 },
+      },
+      sad: {
+        upper: { Fcl_BRW_Sorrow: 0.72, Fcl_EYE_Sorrow: 0.65 },
+        mouth: { Fcl_MTH_Sorrow: 0.65, Fcl_MTH_Down: 0.30 },
+      },
+      surprised: {
+        upper: { Fcl_BRW_Surprised: 0.78, Fcl_EYE_Surprised: 0.65, Fcl_EYE_Spread: 0.45 },
+        mouth: { Fcl_MTH_Surprised: 0.65 },
+      },
+    };
+
+    const MANAGED_MORPHS = [
+      'Fcl_BRW_Angry', 'Fcl_BRW_Fun', 'Fcl_BRW_Joy', 'Fcl_BRW_Sorrow', 'Fcl_BRW_Surprised',
+      'Fcl_EYE_Angry', 'Fcl_EYE_Close', 'Fcl_EYE_Close_L', 'Fcl_EYE_Close_R',
+      'Fcl_EYE_Fun', 'Fcl_EYE_Joy', 'Fcl_EYE_Sorrow', 'Fcl_EYE_Surprised', 'Fcl_EYE_Spread', 'Fcl_EYE_Highlight_Hide',
+      'Fcl_MTH_Up', 'Fcl_MTH_Down', 'Fcl_MTH_Close', 'Fcl_MTH_Angry', 'Fcl_MTH_Small',
+      'Fcl_MTH_Fun', 'Fcl_MTH_Joy', 'Fcl_MTH_Sorrow', 'Fcl_MTH_Surprised', 'Fcl_MTH_SkinFung_L',
+      'Fcl_HA_Fung1', 'Fcl_HA_Fung2',
+      'Fcl_MTH_A', 'Fcl_MTH_I', 'Fcl_MTH_U', 'Fcl_MTH_E', 'Fcl_MTH_O',
+    ];
+    const morphCurrent = Object.fromEntries(MANAGED_MORPHS.map((k) => [k, 0]));
+    const FAST_MORPHS = new Set(['Fcl_EYE_Close', 'Fcl_MTH_A', 'Fcl_MTH_I', 'Fcl_MTH_U', 'Fcl_MTH_E', 'Fcl_MTH_O']);
+
+    // Fallback expression presets for non-VRoid VRMs
+    const EXPR_NAMES = ['happy', 'angry', 'sad', 'relaxed', 'surprised'];
+    const exprLevels = { happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0 };
+    const MOOD_PRESETS = {
+      neutral: {},
+      happy: { happy: 0.72 },
+      angry: { angry: 0.78 },
+      sad: { sad: 0.7 },
+      relaxed: { relaxed: 0.7 },
+      surprised: { surprised: 0.78 },
+      shy: { relaxed: 0.45, sad: 0.22, happy: 0.18 },
+      curious: { surprised: 0.35, happy: 0.20 },
+      puzzled: { surprised: 0.25, sad: 0.25 },
+      smug: { happy: 0.45, relaxed: 0.35 },
+      pout: { angry: 0.45, sad: 0.25 },
+      wink: { happy: 0.55 },
+      shocked: { surprised: 0.85 },
+    };
+    const moodState = { name: 'neutral', until: 0 };
+    const poseState = { name: 'none', until: 0 };
+    let lastMoodSeq = 0;
+    let lastPoseSeq = 0;
+    let lastInteractionAt = performance.now();
+    let idleCuriosityCount = 0;
+
+    function setMood(name, ms) {
+      moodState.name = RICH_MOODS[name] ? name : 'neutral';
+      moodState.until = performance.now() + ms;
+    }
+
+    function setPose(name, ms) {
+      poseState.name = name || 'none';
+      poseState.until = performance.now() + ms;
+    }
+
+    // ── Ask Python for her next line, mood & self-inspection pose ──
+    voice.onended = voice.onerror = () => fetch('/done', { method: 'POST' });
+    let isCheckingVoice = false;
+    let pendingVoiceUrl = null;
+    let pendingReplyCaption = null;
+
+    async function ensureAudioRunning() {
+      if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+        try { await audioCtx.resume(); } catch {}
+      }
+    }
+
+    async function unlockAudioOnGesture() {
+      await ensureAudioRunning();
+      if (blockedAudioUrl) {
+        const url = blockedAudioUrl;
+        blockedAudioUrl = null;
+        statusEl.textContent = STATUS_LABELS[serverStatus] || serverStatus;
+        playVoiceUrl(url);
+      }
+    }
+    addEventListener('pointerdown', unlockAudioOnGesture, { passive: true });
+    addEventListener('keydown', unlockAudioOnGesture);
+
+    function shouldHoldFlipVoice() {
+      return flipState.active && ((performance.now() - flipState.startAt) / 1000) < (FLIP_T_LAND + 0.14);
+    }
+
+    async function playVoiceUrl(url) {
+      blockedAudioUrl = null;
+      await ensureAudioRunning();
+      voice.muted = false;
+      voice.volume = 1.0;
+      voice.src = url;
+      try {
+        await voice.play();
+      } catch (err) {
+        console.warn('[voice] playback failed:', err);
+        if (err && err.name === 'NotAllowedError') {
+          blockedAudioUrl = url;
+          statusEl.textContent = 'Audio blocked — click anywhere to hear Aiko';
+        } else {
+          statusEl.textContent = `Audio error: ${(err && err.message) || 'playback failed'}`;
+          fetch('/done', { method: 'POST' });
+        }
+      }
+    }
+
+    function flushPendingVoice() {
+      if (!pendingVoiceUrl || shouldHoldFlipVoice()) return;
+      if (pendingReplyCaption !== null) {
+        captionEl.style.display = 'block';
+        rikoTextEl.textContent = pendingReplyCaption;
+        pendingReplyCaption = null;
+      }
+      const url = pendingVoiceUrl;
+      pendingVoiceUrl = null;
+      playVoiceUrl(url);
+    }
+
+    async function checkForVoice() {
+      if (isCheckingVoice) return;
+      isCheckingVoice = true;
+      try {
+        const data = await (await fetch('/next')).json();
+        if (data.status && data.status !== serverStatus) {
+          serverStatus = data.status;
+          updateUi();
+        }
+        if (typeof data.pose_seq === 'number' && data.pose_seq !== lastPoseSeq) {
+          lastPoseSeq = data.pose_seq;
+          if (data.pose === 'backflip') {
+            startFlip(true);
+          } else {
+            setPose(data.pose || 'none', 5800);
+          }
+        }
+        if (typeof data.mood_seq === 'number' && data.mood_seq !== lastMoodSeq) {
+          lastMoodSeq = data.mood_seq;
+          if (flipState.active) {
+            flipState.queuedMood = data.mood || 'smug';
+          } else {
+            setMood(data.mood || 'neutral', 5500);
+          }
+        }
+        const replyLine = data.reply_text ? `${data.name || 'Aiko'}: ${data.reply_text}` : '';
+        if (data.user_text || data.reply_text) {
+          captionEl.style.display = 'block';
+          youTextEl.textContent = data.user_text ? `You: ${data.user_text}` : '';
+          if (data.audio && shouldHoldFlipVoice()) {
+            rikoTextEl.textContent = '';
+            pendingReplyCaption = replyLine;
+          } else {
+            rikoTextEl.textContent = replyLine;
+          }
+        }
+        if (data.audio) {
+          if (shouldHoldFlipVoice()) {
+            pendingVoiceUrl = data.audio;
+          } else {
+            await playVoiceUrl(data.audio);
+          }
+        }
+      } catch { /* Python is not running; keep asking */ }
+      finally { isCheckingVoice = false; }
+    }
+
+    function triggerCuriosity(trigger = 'idle') {
+      if (flipState.active || serverStatus !== 'ready' || isRecording || isUploading || held || patSession.active) return;
+      lastInteractionAt = performance.now();
+      sendTouchEvent({ type: 'curious', trigger }, true);
+    }
+
+    wonderBtn.addEventListener('click', () => {
+      idleCuriosityCount = 0;
+      triggerCuriosity('button');
+    });
+
+    flipBtn.addEventListener('click', () => startFlip(false));
+    addEventListener('keydown', (e) => {
+      if (e.code === 'KeyB' && !e.repeat && hud.style.display !== 'none') startFlip(false);
+    });
+
     const start = document.getElementById('start');
     start.textContent = 'Click to start';
-    start.onclick = () => {
+    start.onclick = async () => {
       start.remove();
-      audioCtx.resume();
+      hud.style.display = 'flex';
+      await ensureAudioRunning();
+      lastInteractionAt = performance.now();
+      try {
+        await ensureMic();
+      } catch (err) {
+        statusEl.textContent = `Mic error: ${err.message}`;
+      }
+      await ensureAudioRunning();
       setInterval(checkForVoice, 250);
+      setInterval(() => {
+        if (document.hidden || flipState.active || serverStatus !== 'ready' || isRecording || isUploading || held || patSession.active) {
+          if (serverStatus !== 'ready' || flipState.active) lastInteractionAt = performance.now();
+          return;
+        }
+        const now = performance.now();
+        const threshold = idleCuriosityCount === 0 ? 32000 : 55000;
+        if (idleCuriosityCount < 2 && now - lastInteractionAt >= threshold) {
+          idleCuriosityCount += 1;
+          triggerCuriosity('idle');
+        }
+      }, 1000);
     };
+
+    // ── Connected 3D Hand Interaction + 2-Bone IK + Anatomical Limits ──
+    const el = renderer.domElement;
+    const ndc = new THREE.Vector2();
+    const raycaster = new THREE.Raycaster();
+    const dragPlane = new THREE.Plane();
+    const grabRayOffset = new THREE.Vector3();
+    const recentGrabs = [];
+    const recentPats = [];
+    const recentFlips = [];
+    let held = null;
+    let lastEventAt = 0;
+
+    const flipState = {
+      active: false,
+      startAt: 0,
+      settleUntil: 0,
+      landedAt: 0,
+      landMoodSet: false,
+      queuedMood: null,
+      takeoffY: hipsY + 0.07,
+      takeoffZ: 0,
+      armOffsets: [new THREE.Vector3(), new THREE.Vector3()],
+      armCurl: 0.25,
+      torsoPitch: 0,
+      torsoRoll: 0,
+      headPitch: 0,
+      faceWeight: 0,
+      faceMorphs: {},
+      lookPoint: new THREE.Vector3(0, headY, 1.0),
+    };
+
+    // Reusable scratch vectors/quaternions for the per-frame solver
+    const _vS = new THREE.Vector3();
+    const _vE = new THREE.Vector3();
+    const _vT = new THREE.Vector3();
+    const _vDir = new THREE.Vector3();
+    const _vPole = new THREE.Vector3();
+    const _vBend = new THREE.Vector3();
+    const _vU1 = new THREE.Vector3();
+    const _vU2 = new THREE.Vector3();
+    const _vLocal = new THREE.Vector3();
+    const _vMid = new THREE.Vector3();
+    const _vA = new THREE.Vector3();
+    const _vB = new THREE.Vector3();
+    const _vCamRight = new THREE.Vector3();
+    const _vCamUp = new THREE.Vector3();
+    const _vCrown = new THREE.Vector3();
+    const _vLookGoal = new THREE.Vector3(0, headY * 0.94, headY * 1.37);
+    const _qParent = new THREE.Quaternion();
+    const _qTarget = new THREE.Quaternion();
+    const hoverPointer = { nx: 0, ny: 0, activeUntil: 0 };
+    let nextSaccadeAt = performance.now() + 2000;
+    const saccadeOffset = new THREE.Vector3();
+
+    const patSession = {
+      active: false,
+      startAt: 0,
+      lastX: 0,
+      lastY: 0,
+      lastAt: 0,
+      pathPx: 0,
+      prevVx: 0,
+      reversals: 0,
+      roughScore: 0,
+      nx: 0,
+      ny: 0,
+      sentInitial: false,
+      sentRuffle: false,
+      sentLinger: false,
+      afterglowUntil: 0,
+    };
+
+    const grabSession = {
+      arm: null,
+      startAt: 0,
+      lastX: 0,
+      lastY: 0,
+      screenPath: 0,
+      prevVx: 0,
+      reversals: 0,
+      peakStrain: 0,
+      strainStartAt: 0,
+      sentInitial: false,
+      sentLinger: false,
+    };
+
+    function softBound(v, min, max, knee) {
+      if (v < min) return min - knee * Math.tanh((min - v) / knee);
+      if (v > max) return max + knee * Math.tanh((v - max) / knee);
+      return v;
+    }
+
+    function setNdc(e) {
+      const r = el.getBoundingClientRect();
+      ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    }
+
+    function toScreen(worldPos, rect, out) {
+      _vLocal.copy(worldPos).project(camera);
+      out.set((_vLocal.x + 1) * 0.5 * rect.width + rect.left, (1 - _vLocal.y) * 0.5 * rect.height + rect.top);
+      return out;
+    }
+
+    function pointSegDist(px, py, ax, ay, bx, by) {
+      const dx = bx - ax, dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-6 ? THREE.MathUtils.clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0, 1) : 0;
+      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+    }
+
+    function handUnderPointer(e) {
+      const r = el.getBoundingClientRect();
+      const sMid = new THREE.Vector2(), sWrist = new THREE.Vector2(), sPalm = new THREE.Vector2();
+      let best = null, bestDist = Infinity;
+      const now = performance.now();
+      for (const a of armSides) {
+        if (now < a.recoilUntil) continue;
+        a.rawLower.getWorldPosition(_vA);
+        a.rawHand.getWorldPosition(_vB);
+        _vMid.addVectors(_vA, _vB).multiplyScalar(0.5);
+        toScreen(_vMid, r, sMid);
+        toScreen(_vB, r, sWrist);
+        a.rawPalm.getWorldPosition(_vA);
+        toScreen(_vA, r, sPalm);
+
+        const segLen = sWrist.distanceTo(sMid);
+        const threshold = Math.max(38, Math.min(68, segLen * 0.85));
+        const d1 = pointSegDist(e.clientX, e.clientY, sMid.x, sMid.y, sWrist.x, sWrist.y);
+        const d2 = pointSegDist(e.clientX, e.clientY, sWrist.x, sWrist.y, sPalm.x, sPalm.y);
+        const d = Math.min(d1, d2);
+        if (d < threshold && d < bestDist) {
+          best = a;
+          bestDist = d;
+        }
+      }
+      return best;
+    }
+
+    function headUnderPointer(e, allowWide = false) {
+      if (!rawHead) return null;
+      const r = el.getBoundingClientRect();
+      rawHead.getWorldPosition(_vA);
+      rawHead.getWorldQuaternion(_qParent);
+      _vCrown.set(0, headY * 0.082, headY * 0.015).applyQuaternion(_qParent).add(_vA);
+
+      camera.matrixWorld.extractBasis(_vCamRight, _vCamUp, _vDir);
+      const sCenter = new THREE.Vector2(), sRight = new THREE.Vector2(), sTop = new THREE.Vector2();
+      toScreen(_vCrown, r, sCenter);
+      _vB.copy(_vCrown).addScaledVector(_vCamRight, headY * 0.092);
+      toScreen(_vB, r, sRight);
+      _vB.copy(_vCrown).addScaledVector(_vCamUp, headY * 0.075);
+      toScreen(_vB, r, sTop);
+
+      const radX = Math.max(28, Math.hypot(sRight.x - sCenter.x, sRight.y - sCenter.y));
+      const radY = Math.max(24, Math.hypot(sTop.x - sCenter.x, sTop.y - sCenter.y));
+      const nx = (e.clientX - sCenter.x) / radX;
+      const ny = (sCenter.y - e.clientY) / radY;
+      if (allowWide) {
+        return Math.hypot(nx, ny) <= 2.35 ? { nx, ny, cx: sCenter.x, cy: sCenter.y, radX, radY } : null;
+      }
+      if (nx * nx + ny * ny <= 1.05 && ny >= -0.72) {
+        return { nx, ny, cx: sCenter.x, cy: sCenter.y, radX, radY };
+      }
+      return null;
+    }
+
+    function classifyZone(a) {
+      const lat = a.sideSign * a.targetOffset.x / a.L;
+      const dy = a.targetOffset.y / a.L;
+      if (dy > -0.15) return 'high';
+      if (lat < -0.12) return 'across';
+      if (dy > -0.52 && a.targetOffset.z > 0.25 * a.L && Math.abs(lat) < 0.28) return 'chest';
+      if (dy < -0.76 && a.targetOffset.z < 0.22 * a.L) return 'side';
+      return 'front';
+    }
+
+    function countRepeats(now) {
+      while (recentGrabs.length && now - recentGrabs[0] > 60000) recentGrabs.shift();
+      return Math.max(1, recentGrabs.length);
+    }
+
+    function countPatRepeats(now) {
+      while (recentPats.length && now - recentPats[0] > 60000) recentPats.shift();
+      return Math.max(1, recentPats.length);
+    }
+
+    function sendTouchEvent(body, urgent = false) {
+      const now = performance.now();
+      if (!urgent) {
+        if (serverStatus !== 'ready' || isRecording || isUploading || now - lastEventAt < 3000) return;
+      } else if (serverStatus !== 'ready' || isRecording || isUploading) {
+        return;
+      }
+      lastEventAt = now;
+      fetch('/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    }
+
+    function sendHandEvent(payload, urgent = false) {
+      sendTouchEvent({
+        type: 'hand',
+        repeats: countRepeats(performance.now()),
+        ...payload,
+      }, urgent);
+    }
+
+    function sendPatEvent(gesture, urgent = false) {
+      sendTouchEvent({
+        type: 'pat',
+        gesture,
+        repeats: countPatRepeats(performance.now()),
+      }, urgent);
+    }
+
+    function releaseHold(keepMood = false) {
+      if (!held) return;
+      held.held = false;
+      held = null;
+      controls.enabled = true;
+      el.style.cursor = '';
+      if (!keepMood && moodState.name === 'shy') moodState.until = performance.now() + 900;
+    }
+
+    function triggerRecoil(a) {
+      const now = performance.now();
+      a.recoilUntil = now + 1200;
+      a.targetOffset.copy(a.recoilOffset);
+      grabSession.sentInitial = true;
+      releaseHold(true);
+      setMood('angry', 3200);
+      sendHandEvent({ hand: a.side, gesture: 'yank', zone: 'high' }, true);
+    }
+
+    function aimArm(a, e) {
+      setNdc(e);
+      raycaster.setFromCamera(ndc, camera);
+      const rawWorld = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(dragPlane, rawWorld)) return;
+      rawWorld.add(grabRayOffset);
+
+      pivot.updateMatrixWorld(true);
+      a.upper.getWorldPosition(_vS);
+      const localTarget = pivot.worldToLocal(rawWorld);
+      const localShoulder = pivot.worldToLocal(_vS.clone());
+      const rawDelta = localTarget.sub(localShoulder);
+
+      const L = a.L;
+      const lat = a.sideSign * rawDelta.x;
+      const dy = rawDelta.y;
+
+      const overLat = lat > 0.58 * L ? (lat - 0.58 * L) / (0.28 * L)
+        : (lat < -0.30 * L ? (-0.30 * L - lat) / (0.24 * L) : 0);
+      const overY = dy > 0.16 * L ? (dy - 0.16 * L) / (0.24 * L)
+        : (dy < -0.92 * L ? (-0.92 * L - dy) / (0.28 * L) : 0);
+      const strain = Math.hypot(overLat, overY);
+
+      const clampedLat = softBound(lat, -0.30 * L, 0.58 * L, 0.10 * L);
+      const clampedDy = softBound(dy, -0.92 * L, 0.16 * L, 0.10 * L);
+      const lift01 = THREE.MathUtils.clamp((clampedDy + 0.89 * L) / (1.05 * L), 0, 1);
+      const cross01 = THREE.MathUtils.clamp(-clampedLat / (0.34 * L), 0, 1);
+      const clampedDz = L * (0.12 + 0.36 * lift01 + 0.32 * cross01);
+
+      a.targetOffset.set(a.sideSign * clampedLat, clampedDy, clampedDz);
+
+      // Gesture telemetry
+      const dxScreen = e.clientX - grabSession.lastX;
+      grabSession.screenPath += Math.hypot(dxScreen, e.clientY - grabSession.lastY);
+      if (Math.abs(dxScreen) > 4) {
+        const vx = Math.sign(dxScreen);
+        if (grabSession.prevVx && vx !== grabSession.prevVx) grabSession.reversals += 1;
+        grabSession.prevVx = vx;
+      }
+      grabSession.lastX = e.clientX;
+      grabSession.lastY = e.clientY;
+      grabSession.peakStrain = Math.max(grabSession.peakStrain, strain);
+
+      const now = performance.now();
+      if (strain > 0.55) {
+        setMood(strain > 0.85 ? 'angry' : 'surprised', 900);
+      }
+      if (strain > 0.85) {
+        if (!grabSession.strainStartAt) grabSession.strainStartAt = now;
+      } else {
+        grabSession.strainStartAt = 0;
+      }
+
+      if (strain > 1.35 || (grabSession.strainStartAt && now - grabSession.strainStartAt > 320)) {
+        triggerRecoil(a);
+      }
+    }
+
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || flipState.active) return;
+      const now = performance.now();
+      const a = handUnderPointer(e);
+      if (a) {
+        recentGrabs.push(now);
+        lastInteractionAt = now;
+        idleCuriosityCount = 0;
+        held = a;
+        a.held = true;
+        controls.enabled = false;
+        el.setPointerCapture(e.pointerId);
+
+        // Anchor camera-perpendicular drag plane at the hand's world position
+        const camDir = camera.getWorldDirection(new THREE.Vector3());
+        const startHandW = a.rawHand.getWorldPosition(new THREE.Vector3());
+        dragPlane.setFromNormalAndCoplanarPoint(camDir, startHandW);
+        setNdc(e);
+        raycaster.setFromCamera(ndc, camera);
+        const hit = new THREE.Vector3();
+        if (raycaster.ray.intersectPlane(dragPlane, hit)) {
+          grabRayOffset.subVectors(startHandW, hit);
+        } else {
+          grabRayOffset.set(0, 0, 0);
+        }
+
+        grabSession.arm = a;
+        grabSession.startAt = now;
+        grabSession.lastX = e.clientX;
+        grabSession.lastY = e.clientY;
+        grabSession.screenPath = 0;
+        grabSession.prevVx = 0;
+        grabSession.reversals = 0;
+        grabSession.peakStrain = 0;
+        grabSession.strainStartAt = 0;
+        grabSession.sentInitial = false;
+        grabSession.sentLinger = false;
+
+        aimArm(a, e);
+        setMood('shy', 600000);
+        el.style.cursor = 'grabbing';
+        e.stopImmediatePropagation();
+        return;
+      }
+
+      const h = headUnderPointer(e, false);
+      if (!h) return;
+      recentPats.push(now);
+      lastInteractionAt = now;
+      idleCuriosityCount = 0;
+      patSession.active = true;
+      patSession.startAt = now;
+      patSession.lastAt = now;
+      patSession.lastX = e.clientX;
+      patSession.lastY = e.clientY;
+      patSession.pathPx = 0;
+      patSession.prevVx = 0;
+      patSession.reversals = 0;
+      patSession.roughScore = 0;
+      patSession.nx = h.nx;
+      patSession.ny = h.ny;
+      patSession.sentInitial = false;
+      patSession.sentRuffle = false;
+      patSession.sentLinger = false;
+      controls.enabled = false;
+      el.setPointerCapture(e.pointerId);
+      setMood('shy', 600000);
+      el.style.cursor = 'grabbing';
+      e.stopImmediatePropagation();
+    }, true);
+
+    function finishPat() {
+      if (!patSession.active) return;
+      const now = performance.now();
+      const heldMs = now - patSession.startAt;
+      if (!patSession.sentInitial && heldMs < 700) {
+        patSession.sentInitial = true;
+        patSession.afterglowUntil = now + 1350;
+        setMood('shy', 2200);
+        sendPatEvent('tap');
+      } else {
+        patSession.afterglowUntil = now + 700;
+        if (moodState.name === 'shy') moodState.until = now + 1000;
+      }
+      patSession.active = false;
+      controls.enabled = true;
+      el.style.cursor = '';
+    }
+
+    addEventListener('pointermove', (e) => {
+      if (held) {
+        aimArm(held, e);
+      } else if (patSession.active) {
+        const h = headUnderPointer(e, true);
+        if (!h) {
+          finishPat();
+          return;
+        }
+        const now = performance.now();
+        patSession.nx = THREE.MathUtils.clamp(h.nx, -1.3, 1.3);
+        patSession.ny = THREE.MathUtils.clamp(h.ny, -1.1, 1.2);
+        const dtMs = Math.max(8, now - patSession.lastAt);
+        const dx = e.clientX - patSession.lastX;
+        const dy = e.clientY - patSession.lastY;
+        const dist = Math.hypot(dx, dy);
+        const speed = dist / dtMs;
+        patSession.pathPx += dist;
+        if (Math.abs(dx) > 4) {
+          const vx = Math.sign(dx);
+          if (patSession.prevVx && vx !== patSession.prevVx) patSession.reversals += 1;
+          patSession.prevVx = vx;
+        }
+        if (speed > 1.35) {
+          patSession.roughScore = Math.min(2.0, patSession.roughScore + dtMs * 0.0055);
+        } else {
+          patSession.roughScore = Math.max(0, patSession.roughScore - dtMs * 0.0025);
+        }
+        patSession.lastX = e.clientX;
+        patSession.lastY = e.clientY;
+        patSession.lastAt = now;
+
+        if (patSession.roughScore > 0.95 && patSession.reversals >= 3) {
+          setMood('angry', 2400);
+          if (!patSession.sentRuffle) {
+            patSession.sentRuffle = true;
+            patSession.sentInitial = true;
+            sendPatEvent('ruffle', true);
+          }
+        }
+      } else if (e.target === el) {
+        const r = el.getBoundingClientRect();
+        hoverPointer.nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+        hoverPointer.ny = -((e.clientY - r.top) / r.height) * 2 + 1;
+        hoverPointer.activeUntil = performance.now() + 2200;
+        el.style.cursor = (handUnderPointer(e) || headUnderPointer(e, false)) ? 'grab' : '';
+      }
+    });
+
+    function finishHold() {
+      if (!held) return;
+      const a = held;
+      const now = performance.now();
+      const heldMs = now - grabSession.startAt;
+      if (!grabSession.sentInitial && heldMs < 600) {
+        grabSession.sentInitial = true;
+        sendHandEvent({ hand: a.side, gesture: 'brush', zone: classifyZone(a) });
+      }
+      releaseHold();
+    }
+    function onPointerEnd() {
+      finishHold();
+      finishPat();
+    }
+    addEventListener('pointerup', onPointerEnd);
+    addEventListener('pointercancel', onPointerEnd);
+
+    // ── Biomechanical 5-Stage Backflip Solver ──
+    const FLIP_T_PREP = 0.20;  // Stage 1: Inhale & stance set
+    const FLIP_T_COIL = 0.68;  // Stage 2: Deep countermovement squat + 120ms bottom isometric coil
+    const FLIP_T_PUSH = 0.86;  // Stage 3: Staggered proximal-to-distal triple-extension whip (180ms)
+    const FLIP_T_LAND = 1.54;  // Stage 4: Parabolic flight (0.68s), arch -> asymmetric hollow tuck -> floor spot
+    const FLIP_T_END  = 2.34;  // Stage 5: High-G landing crunch, delayed whiplash, balance wobble & stand-up
+    const FLIP_T_AIR  = FLIP_T_LAND - FLIP_T_PUSH;
+    const _footAvg = new THREE.Vector3();
+    const _toeAvg = new THREE.Vector3();
+
+    function smoothstep(x) {
+      const c = THREE.MathUtils.clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    }
+
+    function applyLegPose(hipFlexL, kneeFlexL, ankleAngle, toeBend, splay, hipFlexR = hipFlexL, kneeFlexR = kneeFlexL) {
+      for (const l of legSides) {
+        const hf = l.side === 'left' ? hipFlexL : hipFlexR;
+        const kf = l.side === 'left' ? kneeFlexL : kneeFlexR;
+        if (l.upperLeg) {
+          l.upperLeg.rotation.x = -fwdSign * hf;
+          l.upperLeg.rotation.z = l.sideSign * fwdSign * splay;
+        }
+        if (l.lowerLeg) l.lowerLeg.rotation.x = fwdSign * kf;
+        if (l.foot) l.foot.rotation.x = fwdSign * ankleAngle;
+        if (l.toes) l.toes.rotation.x = -fwdSign * toeBend;
+      }
+    }
+
+    function lockFeetToGround(toeBlend) {
+      pivot.updateMatrixWorld(true);
+      avgLegWorldPos('rawFoot', _footAvg);
+      avgLegWorldPos('rawToes', _toeAvg);
+      const shiftY = THREE.MathUtils.lerp(_footAvg.y - restFootY, _toeAvg.y - restToeY, toeBlend);
+      pivot.position.y -= shiftY;
+      pivot.position.z -= (_toeAvg.z - restToeZ);
+      pivot.updateMatrixWorld(true);
+      avgLegWorldPos('rawFoot', _footAvg);
+      avgLegWorldPos('rawToes', _toeAvg);
+      const minClearance = Math.min(_footAvg.y - restFootY, _toeAvg.y - restToeY);
+      if (minClearance < 0) pivot.position.y -= minClearance;
+    }
+
+    function setFlipArms(xFrac, yFrac, zFrac, curl, asymY = 0) {
+      for (let i = 0; i < armSides.length; i++) {
+        const a = armSides[i];
+        flipState.armOffsets[i].set(a.sideSign * xFrac * a.L, (yFrac + a.sideSign * asymY) * a.L, zFrac * a.L);
+      }
+      flipState.armCurl = curl;
+    }
+
+    // Patch 0.6.2: continuous arm choreography (no dead hold). Keys: [t, phiDeg, lateral, reach, curl]
+    // phi = arm angle from straight-down in the sagittal plane (+ forward/up, - backward).
+    const ARM_KEYS = [
+      [0.00,   7, 0.16, 0.90, 0.16],
+      [0.20,  34, 0.20, 0.92, 0.32],  // small forward counterbalance raise while inhaling
+      [0.46, -36, 0.33, 0.94, 0.70],  // arms already swinging back as hips drop
+      [0.54, -44, 0.36, 0.95, 0.80],  // back-swing peak, BEFORE hips hit bottom (t=0.56)
+      [0.62, -18, 0.34, 0.95, 0.80],  // arms lead: sweep down/forward while legs finish loading
+      [0.70,  30, 0.26, 0.95, 0.55],
+      [0.78, 112, 0.16, 0.95, 0.30],  // whip through horizontal
+      [0.86, 168, 0.10, 0.95, 0.15],  // finish by the ears at toe-off
+    ];
+    const ARM_THROW_END = { x: 0.10, y: 0.95 * Math.cos(12 * Math.PI / 180), z: 0.95 * Math.sin(168 * Math.PI / 180), curl: 0.15 };
+
+    function sampleArmKeys(t) {
+      const K = ARM_KEYS, n = K.length;
+      if (t <= K[0][0]) return K[0].slice(1);
+      if (t >= K[n - 1][0]) return K[n - 1].slice(1);
+      let i = 0;
+      while (t > K[i + 1][0]) i++;
+      const t0 = K[i][0], t1 = K[i + 1][0], h = t1 - t0, s = (t - t0) / h;
+      const s2 = s * s, s3 = s2 * s;
+      const out = [];
+      for (let c = 1; c <= 4; c++) {
+        const p0 = K[i][c], p1 = K[i + 1][c];
+        const m0 = i === 0 ? (p1 - p0) / h : (p1 - K[i - 1][c]) / (t1 - K[i - 1][0]);
+        const m1 = i + 1 === n - 1 ? (p1 - p0) / h : (K[i + 2][c] - p0) / (K[i + 2][0] - t0);
+        out.push((2 * s3 - 3 * s2 + 1) * p0 + (s3 - 2 * s2 + s) * h * m0 + (-2 * s3 + 3 * s2) * p1 + (s3 - s2) * h * m1);
+      }
+      return out;
+    }
+
+    function setArmsFromKeys(t) {
+      const [phi, lat, r, curl] = sampleArmKeys(t);
+      const rad = phi * Math.PI / 180;
+      setFlipArms(lat, -r * Math.cos(rad), r * Math.sin(rad), curl);
+    }
+
+    function startFlip(fromServerPose = false) {
+      if (flipState.active) return;
+      releaseHold();
+      if (patSession.active) {
+        patSession.active = false;
+        controls.enabled = true;
+        el.style.cursor = '';
+      }
+      const now = performance.now();
+      flipState.active = true;
+      flipState.startAt = now;
+      flipState.landMoodSet = false;
+      flipState.queuedMood = null;
+      flipState.torsoRoll = 0;
+      flipState.faceWeight = 0;
+      flipState.faceMorphs = {};
+      flipState.takeoffY = hipsY + 0.07;
+      flipState.takeoffZ = 0;
+      lastInteractionAt = now;
+      idleCuriosityCount = 0;
+      flipBtn.disabled = true;
+
+      if (!fromServerPose) {
+        recentFlips.push(now);
+        while (recentFlips.length && now - recentFlips[0] > 60000) recentFlips.shift();
+        sendTouchEvent({ type: 'flip', repeats: Math.max(1, recentFlips.length) }, true);
+      }
+    }
+
+    function updateBackflip(now) {
+      const t = (now - flipState.startAt) / 1000;
+      if (t >= FLIP_T_END) {
+        flipState.active = false;
+        flipState.landedAt = now;
+        flipState.settleUntil = now + 2400;
+        flipState.faceWeight = 0;
+        flipState.faceMorphs = {};
+        flipState.torsoRoll = 0;
+        applyLegPose(0, 0, 0, 0, 0);
+        if (spine) spine.rotation.set(0, 0, 0);
+        if (chest) chest.rotation.set(0, 0, 0);
+        if (upperChest) upperChest.rotation.set(0, 0, 0);
+        pivot.position.set(0, hipsY, 0);
+        pivot.rotation.set(0, 0, 0);
+        flipBtn.disabled = false;
+        return false;
+      }
+
+      let hipFlex = 0, kneeFlex = 0, ankleAngle = 0, toeBend = 0, splay = 0;
+      if (t < FLIP_T_PREP) {
+        // Stage 1: Pre-breath & weight set onto balls of feet
+        const p = smoothstep(t / FLIP_T_PREP);
+        pivot.rotation.set(0, 0, 0);
+        pivot.position.set(0, hipsY, 0);
+        hipFlex = -0.03 * p;
+        kneeFlex = 0.04 * p;
+        const plantar = 0.08 * p;
+        ankleAngle = (hipFlex - kneeFlex) + plantar;
+        toeBend = plantar;
+        splay = 0.05 * p;
+        flipState.torsoPitch = -0.07 * p;
+        flipState.torsoRoll = 0;
+        flipState.headPitch = -0.05 * p;
+        setArmsFromKeys(t);
+        applyLegPose(hipFlex, kneeFlex, ankleAngle, toeBend, splay);
+        lockFeetToGround(0.35 * p);
+        flipState.faceWeight = 0.85 * p;
+        flipState.faceMorphs = { Fcl_BRW_Angry: 0.35, Fcl_EYE_Angry: 0.25, Fcl_MTH_Close: 0.40 };
+        flipState.lookPoint.set(0, headY * 0.94, 1.3);
+      } else if (t < FLIP_T_COIL) {
+        // Stage 2: Deep countermovement squat + 120ms bottom isometric coil
+        const rawP = (t - FLIP_T_PREP) / (FLIP_T_COIL - FLIP_T_PREP);
+        const d = smoothstep(Math.min(1, rawP / 0.75));
+        const holdP = rawP > 0.75 ? (rawP - 0.75) / 0.25 : 0;
+        const preload = 0.02 * Math.sin(Math.PI * holdP) + (holdP > 0 ? Math.sin((t - 0.56) * 90) * 0.006 : 0);
+        pivot.rotation.set(0, 0, 0);
+        pivot.position.set(0, hipsY, 0);
+        hipFlex = THREE.MathUtils.lerp(-0.03, 1.04, d) + preload * 0.6;
+        kneeFlex = THREE.MathUtils.lerp(0.04, 1.68, d) + preload;
+        const plantar = 0.08 * (1 - d);
+        ankleAngle = (hipFlex - kneeFlex) + plantar;
+        toeBend = plantar;
+        splay = THREE.MathUtils.lerp(0.05, 0.12, d);
+        flipState.torsoPitch = THREE.MathUtils.lerp(-0.07, 0.52, d);
+        flipState.torsoRoll = 0;
+        flipState.headPitch = THREE.MathUtils.lerp(-0.05, -0.30, d);
+        setArmsFromKeys(t);
+        applyLegPose(hipFlex, kneeFlex, ankleAngle, toeBend, splay);
+        lockFeetToGround(0.35 * (1 - d));
+        flipState.faceWeight = 0.92;
+        flipState.faceMorphs = {
+          Fcl_BRW_Angry: 0.62 * d + 0.35 * (1 - d),
+          Fcl_EYE_Angry: 0.45 * d + 0.25 * (1 - d),
+          Fcl_MTH_Close: 0.60,
+          Fcl_MTH_Down: 0.38 * d,
+        };
+        flipState.lookPoint.set(0, headY * 0.92, 1.25);
+      } else if (t < FLIP_T_PUSH) {
+        // Stage 3: Staggered proximal-to-distal triple-extension whip (180ms)
+        const p = (t - FLIP_T_COIL) / (FLIP_T_PUSH - FLIP_T_COIL);
+        const pArm = smoothstep(THREE.MathUtils.clamp(p / 0.72, 0, 1));
+        const pTorso = smoothstep(THREE.MathUtils.clamp((p - 0.04) / 0.76, 0, 1));
+        const pHip = smoothstep(THREE.MathUtils.clamp((p - 0.12) / 0.78, 0, 1));
+        const pKnee = smoothstep(THREE.MathUtils.clamp((p - 0.22) / 0.78, 0, 1));
+        const pAnkle = Math.pow(THREE.MathUtils.clamp((p - 0.34) / 0.66, 0, 1), 1.6);
+        const launchLean = 0.18 * pHip * pHip;
+
+        pivot.rotation.set(-fwdSign * launchLean, 0, 0);
+        pivot.position.set(0, hipsY, 0);
+        hipFlex = THREE.MathUtils.lerp(1.04, -0.08, pHip);
+        kneeFlex = THREE.MathUtils.lerp(1.68, 0.06, pKnee);
+        const plantar = 0.48 * pAnkle;
+        ankleAngle = (hipFlex - kneeFlex + launchLean) + plantar;
+        toeBend = plantar;
+        splay = THREE.MathUtils.lerp(0.12, 0.07, pKnee);
+        flipState.torsoPitch = THREE.MathUtils.lerp(0.52, -0.24, pTorso);
+        flipState.torsoRoll = 0;
+        flipState.headPitch = THREE.MathUtils.lerp(-0.30, -0.26, pTorso);
+
+        setArmsFromKeys(t);
+
+        applyLegPose(hipFlex, kneeFlex, ankleAngle, toeBend, splay);
+        lockFeetToGround(pAnkle);
+        flipState.takeoffY = pivot.position.y;
+        flipState.takeoffZ = pivot.position.z;
+        flipState.faceWeight = 0.95;
+        flipState.faceMorphs = {
+          Fcl_BRW_Surprised: 0.74,
+          Fcl_EYE_Spread: 0.65,
+          Fcl_MTH_O: 0.42,
+          Fcl_MTH_Small: 0.32,
+        };
+        flipState.lookPoint.set(0, headY * 1.45, 0.55);
+      } else if (t < FLIP_T_LAND) {
+        // Stage 4: Newtonian flight (g=9.81), arch -> asymmetric hollow tuck -> floor spotting
+        const tau = t - FLIP_T_PUSH;
+        const u = tau / FLIP_T_AIR;
+        const yStart = flipState.takeoffY || (hipsY + 0.07);
+        const yEnd = hipsY + 0.02;
+        const vy0 = (yEnd - yStart) / FLIP_T_AIR + 0.5 * 9.81 * FLIP_T_AIR;
+        const yAir = yStart + vy0 * tau - 0.5 * 9.81 * tau * tau;
+        const zAir = THREE.MathUtils.lerp(flipState.takeoffZ || 0, -0.08, u);
+
+        const spinSpan = Math.PI * 2 - 0.18;
+        const theta = -0.18 - spinSpan * (u - 0.072 * Math.sin(2 * Math.PI * u));
+        pivot.rotation.set(fwdSign * theta, 0, 0);
+        pivot.position.set(0, yAir, zAir);
+
+        const uL = THREE.MathUtils.clamp((u - 0.05) / 0.88, 0, 1);
+        const uR = THREE.MathUtils.clamp((u - 0.082) / 0.88, 0, 1);
+        const tuckL = Math.pow(Math.sin(Math.PI * uL), 1.35);
+        const tuckR = Math.pow(Math.sin(Math.PI * uR), 1.35) * 0.96;
+        const tuckAvg = 0.5 * (tuckL + tuckR);
+
+        const baseHip = THREE.MathUtils.lerp(-0.08, 0.22, smoothstep(u));
+        const baseKnee = THREE.MathUtils.lerp(0.06, 0.24, smoothstep(u));
+        const hipFlexL = THREE.MathUtils.lerp(baseHip, 1.28, tuckL);
+        const hipFlexR = THREE.MathUtils.lerp(baseHip, 1.23, tuckR);
+        const kneeFlexL = THREE.MathUtils.lerp(baseKnee, 1.94, tuckL);
+        const kneeFlexR = THREE.MathUtils.lerp(baseKnee, 1.88, tuckR);
+        ankleAngle = THREE.MathUtils.lerp(0.48, 0.34, u) * (1 - 0.35 * tuckAvg);
+        toeBend = THREE.MathUtils.lerp(0.48, 0.36, u) * (1 - 0.50 * tuckAvg);
+        splay = THREE.MathUtils.lerp(0.07, 0.12, tuckAvg);
+
+        const archPhase = Math.max(0, 1 - u / 0.22);
+        flipState.torsoPitch = -0.24 * archPhase + 0.34 * tuckAvg + 0.14 * smoothstep((u - 0.72) / 0.28);
+        flipState.torsoRoll = 0;
+
+        if (u < 0.52) {
+          flipState.headPitch = -0.26 * (1 - smoothstep((u - 0.25) / 0.27));
+          flipState.lookPoint.set(0, yAir + 0.3, -0.8);
+        } else {
+          const spot = smoothstep((u - 0.52) / 0.30);
+          flipState.headPitch = THREE.MathUtils.lerp(0, 0.20, spot);
+          flipState.lookPoint.set(0, 0.05, 0.55);
+        }
+
+        // Sweep arms outside shins (0.39*L clears knees) then spread wide for landing balance
+        if (u < 0.40) {
+          const k = smoothstep(u / 0.40);
+          setFlipArms(
+            THREE.MathUtils.lerp(ARM_THROW_END.x, 0.39, k),
+            THREE.MathUtils.lerp(ARM_THROW_END.y, -0.34, k),
+            THREE.MathUtils.lerp(ARM_THROW_END.z, 0.46, k),
+            THREE.MathUtils.lerp(ARM_THROW_END.curl, 0.78, k),
+          );
+        } else if (u < 0.66) {
+          setFlipArms(0.39, -0.34, 0.46, 0.78);
+        } else {
+          const k = smoothstep((u - 0.66) / 0.34);
+          setFlipArms(
+            THREE.MathUtils.lerp(0.39, 0.50, k),
+            THREE.MathUtils.lerp(-0.34, -0.26, k),
+            THREE.MathUtils.lerp(0.46, 0.36, k),
+            THREE.MathUtils.lerp(0.78, 0.04, k),
+          );
+        }
+
+        applyLegPose(hipFlexL, kneeFlexL, ankleAngle, toeBend, splay, hipFlexR, kneeFlexR);
+
+        // Mid-air floor safety guard: guarantee head & toes stay above y=0
+        pivot.updateMatrixWorld(true);
+        let minY = Infinity;
+        if (rawHead) {
+          rawHead.getWorldPosition(_vA);
+          minY = Math.min(minY, _vA.y - 0.14);
+        }
+        for (const l of legSides) {
+          if (l.rawToes) { l.rawToes.getWorldPosition(_vA); minY = Math.min(minY, _vA.y - 0.03); }
+          if (l.rawFoot) { l.rawFoot.getWorldPosition(_vA); minY = Math.min(minY, _vA.y - 0.04); }
+        }
+        if (minY < 0.01) pivot.position.y += (0.01 - minY);
+
+        if (u < 0.68) {
+          flipState.faceWeight = 0.95;
+          flipState.faceMorphs = {
+            Fcl_BRW_Angry: 0.72,
+            Fcl_EYE_Close: 0.48,
+            Fcl_EYE_Angry: 0.40,
+            Fcl_MTH_Angry: 0.58,
+            Fcl_HA_Fung1: 0.40,
+            Fcl_HA_Fung2: 0.35,
+          };
+        } else {
+          flipState.faceWeight = 0.90;
+          flipState.faceMorphs = {
+            Fcl_BRW_Angry: 0.45,
+            Fcl_BRW_Surprised: 0.40,
+            Fcl_EYE_Spread: 0.62,
+            Fcl_MTH_Small: 0.40,
+          };
+        }
+      } else {
+        // Stage 5: High-G landing crunch, delayed torso/head whiplash, ankle wobble & recovery
+        if (!flipState.landMoodSet) {
+          flipState.landMoodSet = true;
+          flipState.landedAt = now;
+          setMood(flipState.queuedMood || 'smug', 4200);
+        }
+        const dtL = t - FLIP_T_LAND;
+        const w = dtL / (FLIP_T_END - FLIP_T_LAND);
+        const toeRoll = Math.max(0, 1 - dtL / 0.065);
+        const plantar = 0.36 * toeRoll * toeRoll;
+        const cIn = 1 - Math.exp(-22 * dtL);
+        const cOut = 1 - smoothstep((dtL - 0.28) / 0.52);
+        const crunch = cIn * cOut;
+        const preDecay = 1 - smoothstep(dtL / 0.70);
+
+        pivot.rotation.set(0, 0, 0);
+        pivot.position.set(0, hipsY, THREE.MathUtils.lerp(-0.08, 0, smoothstep(w)));
+        hipFlex = 0.22 * preDecay + 0.76 * crunch;
+        kneeFlex = 0.24 * preDecay + 1.32 * crunch;
+        ankleAngle = (hipFlex - kneeFlex) + plantar;
+        toeBend = plantar;
+        splay = 0.07 * preDecay + 0.07 * crunch;
+
+        const whip = (1 - Math.exp(-18 * Math.max(0, dtL - 0.035))) * (1 - smoothstep((dtL - 0.34) / 0.46));
+        flipState.torsoPitch = 0.14 * preDecay + 0.40 * whip;
+        flipState.torsoRoll = 0.042 * Math.exp(-5.5 * dtL) * Math.sin(22 * dtL);
+        const whipNod = 0.26 * Math.exp(-8.5 * Math.max(0, dtL - 0.04)) * Math.sin(14 * Math.max(0, dtL - 0.04));
+        flipState.headPitch = 0.20 * (1 - smoothstep(dtL / 0.15)) + whipNod;
+
+        const settle = smoothstep(Math.max(0, (dtL - 0.30) / 0.50));
+        const asymWobble = 0.032 * Math.exp(-5 * dtL) * Math.sin(22 * dtL);
+        setFlipArms(
+          THREE.MathUtils.lerp(0.50, 0.16, settle),
+          THREE.MathUtils.lerp(-0.26, -0.89, settle),
+          THREE.MathUtils.lerp(0.36, 0.12, settle),
+          THREE.MathUtils.lerp(0.04, 0.16, settle),
+          asymWobble,
+        );
+        applyLegPose(hipFlex, kneeFlex, ankleAngle, toeBend, splay);
+        lockFeetToGround(toeRoll);
+
+        if (dtL < 0.38) {
+          const wince = Math.sin(Math.PI * Math.pow(dtL / 0.38, 0.55));
+          flipState.faceWeight = 0.25 + 0.72 * wince;
+          flipState.faceMorphs = {
+            Fcl_EYE_Close: 0.86 * wince,
+            Fcl_BRW_Sorrow: 0.58 * wince,
+            Fcl_BRW_Angry: 0.48 * wince,
+            Fcl_MTH_Down: 0.55 * wince,
+            Fcl_MTH_Small: 0.38 * wince,
+            Fcl_HA_Fung1: 0.32 * wince,
+          };
+        } else {
+          const fade = 1 - smoothstep((dtL - 0.38) / 0.36);
+          flipState.faceWeight = 0.30 * fade;
+          flipState.faceMorphs = { Fcl_BRW_Sorrow: 0.25, Fcl_MTH_A: 0.22 };
+        }
+
+        if (dtL < 0.24) {
+          flipState.lookPoint.set(0, 0.05, 0.55);
+        } else {
+          flipState.lookPoint.copy(camera.position);
+        }
+      }
+      return true;
+    }
+
+    // ── Per-frame Connected Skeleton Solver ──
+    let patSquint = 0;
+    let armFlipMode = false;
+    let armFrameAngle = 0;
+    const _axisX = new THREE.Vector3(1, 0, 0);
+    let blinkAmount = 0;
+    let nextBlinkAt = performance.now() + 2600;
+    let blinkPhase = -1;
+
+    function solveTwoBoneIK(a) {
+      a.upper.getWorldPosition(_vS);
+      _vLocal.copy(pivot.worldToLocal(_vS.clone()));
+      if (armFlipMode && armFrameAngle !== 0) {
+        _vMid.copy(a.currentOffset).applyAxisAngle(_axisX, armFrameAngle);
+        _vLocal.add(_vMid);
+      } else {
+        _vLocal.add(a.currentOffset);
+      }
+      _vT.copy(pivot.localToWorld(_vLocal));
+      pushOutOfBody(_vT, 0.055);
+
+      _vDir.subVectors(_vT, _vS);
+      let d = _vDir.length();
+      if (d < 1e-5) return;
+      _vDir.divideScalar(d);
+      d = THREE.MathUtils.clamp(d, 0.42 * a.L, (armFlipMode ? 0.985 : 0.94) * a.L);
+      _vT.copy(_vS).addScaledVector(_vDir, d);
+
+      const cosA = THREE.MathUtils.clamp((a.L1 * a.L1 + d * d - a.L2 * a.L2) / (2 * a.L1 * d), -1, 1);
+      const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+      if (armFlipMode) _vPole.set(a.sideSign * 0.5, -0.8, -0.15);
+      else _vPole.set(a.sideSign * 0.38, -1.0, -0.42);
+      _vPole.transformDirection(pivot.matrixWorld).normalize();
+      _vBend.copy(_vPole).addScaledVector(_vDir, -_vPole.dot(_vDir));
+      if (_vBend.lengthSq() < 1e-6) _vBend.set(0, 0, -1);
+      _vBend.normalize();
+
+      _vE.copy(_vS).addScaledVector(_vDir, cosA * a.L1).addScaledVector(_vBend, sinA * a.L1);
+      pushOutOfBody(_vE, 0.04);
+      _vU1.subVectors(_vE, _vS).normalize();
+      _vU2.subVectors(_vT, _vE).normalize();
+
+      a.upper.parent.getWorldQuaternion(_qParent).invert();
+      _vLocal.copy(_vU1).applyQuaternion(_qParent).normalize();
+      _qTarget.setFromUnitVectors(a.restDirUpper, _vLocal);
+      a.upper.quaternion.copy(_qTarget);
+      a.upper.updateMatrixWorld(true);
+
+      a.lower.parent.getWorldQuaternion(_qParent).invert();
+      _vLocal.copy(_vU2).applyQuaternion(_qParent).normalize();
+      _qTarget.setFromUnitVectors(a.restDirLower, _vLocal);
+      a.lower.quaternion.copy(_qTarget);
+      a.lower.updateMatrixWorld(true);
+    }
+
+    function animateInteraction(dt, simNow = performance.now()) {
+      const now = simNow;
+      const sec = now * 0.001;
+      const damp = 1 - Math.exp(-12 * Math.min(dt, 0.05));
+      const flipping = flipState.active && updateBackflip(now);
+
+      // Gesture classification while holding hand or patting head
+      if (held && grabSession.arm === held) {
+        const heldMs = now - grabSession.startAt;
+        if (!grabSession.sentInitial && heldMs >= 650) {
+          grabSession.sentInitial = true;
+          const gesture = (grabSession.reversals >= 2 && grabSession.screenPath > 110) ? 'swing'
+            : (grabSession.screenPath > 36 ? 'move' : 'hold');
+          sendHandEvent({ hand: held.side, gesture, zone: classifyZone(held) });
+        } else if (grabSession.sentInitial && !grabSession.sentLinger && heldMs >= 7500) {
+          grabSession.sentLinger = true;
+          sendHandEvent({ hand: held.side, gesture: 'linger', zone: classifyZone(held) });
+        }
+      }
+      if (patSession.active) {
+        patSession.roughScore = Math.max(0, patSession.roughScore - dt * 1.4);
+        const heldMs = now - patSession.startAt;
+        if (!patSession.sentInitial && heldMs >= 700) {
+          patSession.sentInitial = true;
+          const gesture = (patSession.roughScore > 0.75 && patSession.reversals >= 3) ? 'ruffle'
+            : ((patSession.pathPx > 42 || patSession.reversals >= 1) ? 'stroke' : 'hold');
+          sendPatEvent(gesture);
+        } else if (patSession.sentInitial && !patSession.sentLinger && heldMs >= 7500) {
+          patSession.sentLinger = true;
+          sendPatEvent('linger');
+        }
+      }
+
+      const isPatting = !flipping && (patSession.active || now < patSession.afterglowUntil);
+      const isRoughPat = patSession.active && patSession.roughScore > 0.75;
+      const activePose = (!flipping && !held && !isPatting && now < poseState.until) ? poseState.name : 'none';
+      const postFlipSec = (!flipping && flipState.landedAt > 0) ? (now - flipState.landedAt) / 1000 : -1;
+      const pantEnv = (postFlipSec >= 0 && postFlipSec < 2.4) ? (1 - smoothstep(postFlipSec / 2.4)) : 0;
+
+      // 1. Torso & clavicle coupling
+      const activeArm = flipping ? null : (held || armSides.find((a) => now < a.recoilUntil) || null);
+      let goalYaw = 0, goalRoll = 0, goalPitch = Math.sin(sec * 1.9) * 0.015;
+      if (flipping) {
+        goalPitch = fwdSign * flipState.torsoPitch;
+        goalRoll = flipState.torsoRoll;
+      } else if (activeArm) {
+        const recoiling = now < activeArm.recoilUntil;
+        if (recoiling) {
+          goalRoll = -activeArm.sideSign * 0.06;
+          goalYaw = -activeArm.sideSign * 0.08;
+        } else {
+          const latNorm = THREE.MathUtils.clamp(activeArm.currentOffset.x / (0.5 * activeArm.L), -1, 1);
+          const lift01 = THREE.MathUtils.clamp((activeArm.currentOffset.y + 0.89 * activeArm.L) / activeArm.L, 0, 1);
+          goalYaw = THREE.MathUtils.clamp(latNorm * 0.12, -0.13, 0.13);
+          goalRoll = THREE.MathUtils.clamp(latNorm * 0.04, -0.05, 0.05);
+          goalPitch += lift01 * 0.04;
+        }
+      } else if (isPatting && !isRoughPat) {
+        goalRoll += THREE.MathUtils.clamp(patSession.nx * 0.035, -0.04, 0.04);
+        goalPitch += 0.025;
+      } else if (activePose === 'look_around') {
+        goalYaw = Math.sin(sec * 1.3) * 0.10;
+      } else if (activePose === 'inspect_outfit') {
+        goalPitch += 0.05;
+      }
+      if (!flipping && pantEnv > 0) {
+        goalPitch += 0.038 * pantEnv * Math.sin(postFlipSec * Math.PI * 2 * 2.1);
+      }
+      if (spine) {
+        if (flipping) {
+          spine.rotation.x = goalPitch * 0.35;
+          spine.rotation.y = 0;
+          spine.rotation.z = goalRoll * 0.35;
+        } else {
+          spine.rotation.x += (0 - spine.rotation.x) * damp;
+          spine.rotation.z += (0 - spine.rotation.z) * damp;
+        }
+      }
+      if (chest) {
+        if (flipping) {
+          chest.rotation.set(goalPitch * 0.38, 0, goalRoll * 0.40);
+        } else {
+          chest.rotation.y += (goalYaw * 0.55 - chest.rotation.y) * damp;
+          chest.rotation.z += (goalRoll * 0.55 - chest.rotation.z) * damp;
+          chest.rotation.x += (goalPitch * 0.6 - chest.rotation.x) * damp;
+        }
+      }
+      if (upperChest) {
+        if (flipping) {
+          upperChest.rotation.set(goalPitch * 0.27, 0, goalRoll * 0.25);
+        } else {
+          upperChest.rotation.y += (goalYaw * 0.45 - upperChest.rotation.y) * damp;
+          upperChest.rotation.z += (goalRoll * 0.45 - upperChest.rotation.z) * damp;
+          upperChest.rotation.x += (goalPitch * 0.4 - upperChest.rotation.x) * damp;
+        }
+      }
+
+      for (const a of armSides) {
+        if (!a.clavicle) continue;
+        const lift01 = THREE.MathUtils.clamp((a.currentOffset.y + 0.89 * a.L) / a.L, 0, 1);
+        const fwd01 = THREE.MathUtils.clamp((a.currentOffset.z - 0.12 * a.L) / (0.65 * a.L), 0, 1);
+        const goalClavZ = -a.curlSign * (0.14 * lift01);
+        const goalClavY = -a.sideSign * (0.10 * fwd01);
+        a.clavicle.rotation.z += (goalClavZ - a.clavicle.rotation.z) * damp;
+        a.clavicle.rotation.y += (goalClavY - a.clavicle.rotation.y) * damp;
+      }
+
+      pivot.updateMatrixWorld(true);
+
+      // 2. Analytic 2-bone arm IK + finger curl + wrist compliance + self-inspection poses
+      armFlipMode = !!flipping;
+      armFrameAngle = flipping ? 0.35 * goalPitch : 0;
+      const armDamp = 1 - Math.exp(-(flipping ? 70 : (held ? 18 : 8)) * Math.min(dt, 0.05));
+      for (let i = 0; i < armSides.length; i++) {
+        const a = armSides[i];
+        const recoiling = !flipping && now < a.recoilUntil;
+        let goal = _vA;
+        let targetCurl = recoiling ? 0.72 : (a.held ? 0.42 : 0.16);
+        if (flipping) {
+          goal.copy(flipState.armOffsets[i]);
+          targetCurl = flipState.armCurl;
+        } else if (recoiling) {
+          goal.copy(a.recoilOffset);
+        } else if (a.held) {
+          goal.copy(a.targetOffset);
+        } else if (activePose === 'inspect_hand' && a.side === 'right') {
+          goal.set(-0.12 * a.L, -0.24 * a.L, 0.38 * a.L);
+          targetCurl = 0.24 + 0.22 * (0.5 + 0.5 * Math.sin(sec * 3.2));
+        } else if (activePose === 'inspect_outfit') {
+          goal.set(a.sideSign * 0.28 * a.L, -0.66 * a.L, 0.22 * a.L);
+        } else if (activePose === 'touch_hair' && a.side === 'left') {
+          goal.set(0.18 * a.L, 0.02 * a.L, 0.28 * a.L);
+          targetCurl = 0.36;
+        } else if (postFlipSec >= 0.15 && postFlipSec <= 1.35 && activePose === 'none' && !isPatting && a.side === 'left') {
+          goal.set(0.13 * a.L, 0.04 * a.L, 0.27 * a.L);
+          targetCurl = 0.42;
+        } else {
+          const sway = Math.sin(sec * 1.9 + (a.side === 'left' ? 0 : 0.4)) * 0.012 * a.L;
+          goal.copy(a.restOffset);
+          goal.x += sway * a.sideSign;
+          goal.y += sway * 0.5;
+        }
+        a.currentOffset.lerp(goal, armDamp);
+        solveTwoBoneIK(a);
+
+        // Subtle wrist compliance
+        const lift01 = THREE.MathUtils.clamp((a.currentOffset.y + 0.89 * a.L) / a.L, 0, 1);
+        const inspectingHand = activePose === 'inspect_hand' && a.side === 'right' && !a.held;
+        const wristGoalZ = (a.held || inspectingHand) ? (-a.curlSign * 0.12 * lift01) : (recoiling ? -a.curlSign * 0.18 : 0);
+        const wristGoalY = a.held ? (-a.sideSign * 0.16 * lift01) : (inspectingHand ? 0.28 : 0);
+        a.hand.rotation.z += (wristGoalZ - a.hand.rotation.z) * armDamp;
+        a.hand.rotation.y += (wristGoalY - a.hand.rotation.y) * armDamp;
+
+        a.fingerCurl += (targetCurl - a.fingerCurl) * armDamp;
+        for (const f of a.fingers) {
+          if (f.isThumb) {
+            f.bone.rotation.y = a.sideSign * a.fingerCurl * f.weight;
+          } else {
+            f.bone.rotation.z = a.curlSign * a.fingerCurl * f.weight;
+          }
+        }
+      }
+
+      // 3. Head gaze, head-pat follow, self-inspection & mood tilts
+      let hPitch = Math.sin(sec * 1.1) * 0.02;
+      let hYaw = Math.sin(sec * 0.7) * 0.025;
+      let hRoll = 0;
+      const activeMood = (now < moodState.until) ? moodState.name : 'neutral';
+      if (flipping) {
+        hPitch = fwdSign * flipState.headPitch;
+        hYaw = 0;
+        hRoll = 0;
+      } else if (isPatting) {
+        if (isRoughPat) {
+          hPitch = 0.07 + Math.sin(sec * 22) * 0.045;
+          hRoll = THREE.MathUtils.clamp(-patSession.nx * 0.20, -0.22, 0.22);
+          hYaw = Math.sin(sec * 18) * 0.08;
+        } else {
+          const weight = patSession.active ? 1.0 : THREE.MathUtils.clamp((patSession.afterglowUntil - now) / 1000, 0, 1);
+          hPitch = (0.15 + THREE.MathUtils.clamp(-patSession.ny * 0.05, -0.04, 0.06)) * weight;
+          hRoll = (THREE.MathUtils.clamp(-patSession.nx * 0.16, -0.18, 0.18) + Math.sin(sec * 4.2) * 0.025) * weight;
+          hYaw = THREE.MathUtils.clamp(patSession.nx * 0.13, -0.16, 0.16) * weight;
+        }
+      } else if (activeArm) {
+        const recoiling = now < activeArm.recoilUntil;
+        if (recoiling) {
+          hYaw = 0;
+          hPitch = -0.05;
+          hRoll = -activeArm.sideSign * 0.06;
+        } else {
+          // Glance between held hand and camera
+          const shyGlance = Math.sin(sec * 1.2) > 0.25 ? 0.45 : 1.0;
+          hYaw = THREE.MathUtils.clamp(activeArm.currentOffset.x / activeArm.L * 0.42 * shyGlance, -0.22, 0.22);
+          hPitch = THREE.MathUtils.clamp(-(activeArm.currentOffset.y + 0.45 * activeArm.L) / activeArm.L * 0.18 * shyGlance, -0.14, 0.16);
+          hRoll = activeArm.sideSign * 0.06;
+        }
+      } else if (activePose === 'inspect_hand') {
+        hPitch = 0.16;
+        hYaw = -0.16;
+        hRoll = 0.06;
+      } else if (activePose === 'inspect_outfit') {
+        hPitch = 0.22;
+        hYaw = Math.sin(sec * 1.8) * 0.14;
+      } else if (activePose === 'touch_hair') {
+        hRoll = 0.10;
+        hPitch = 0.04;
+      } else if (activePose === 'look_around') {
+        hYaw = Math.sin(sec * 1.3) * 0.24;
+        hPitch = Math.cos(sec * 0.9) * 0.08;
+      } else if (now < hoverPointer.activeUntil) {
+        hYaw = THREE.MathUtils.clamp(hoverPointer.nx * 0.08, -0.09, 0.09);
+        hPitch = THREE.MathUtils.clamp(-hoverPointer.ny * 0.05, -0.06, 0.06);
+      }
+      if (!isPatting && !activeArm) {
+        if (activeMood === 'curious') hRoll += 0.09;
+        else if (activeMood === 'puzzled') hRoll -= 0.11;
+        else if (activeMood === 'pout') { hPitch += 0.08; hYaw += 0.10; }
+        else if (activeMood === 'smug') { hPitch -= 0.05; hRoll -= 0.06; }
+        else if (activeMood === 'shy') { hRoll += 0.07; hPitch += 0.06; }
+        if (!flipping && postFlipSec >= 0.15 && postFlipSec <= 1.35 && activePose === 'none') {
+          hRoll += 0.06;
+          hPitch += 0.03;
+        }
+      }
+      if (neck) {
+        neck.rotation.x += (hPitch * 0.45 - neck.rotation.x) * damp;
+        neck.rotation.y += (hYaw * 0.45 - neck.rotation.y) * damp;
+        neck.rotation.z += (hRoll * 0.45 - neck.rotation.z) * damp;
+      }
+      if (headBone) {
+        headBone.rotation.x += (hPitch * 0.55 - headBone.rotation.x) * damp;
+        headBone.rotation.y += (hYaw * 0.55 - headBone.rotation.y) * damp;
+        headBone.rotation.z += (hRoll * 0.55 - headBone.rotation.z) * damp;
+      }
+
+      // 3b. 3D Eye Gaze Target (vrm.lookAt)
+      if (flipping) {
+        _vLookGoal.copy(flipState.lookPoint);
+      } else if (held) {
+        if (Math.sin(sec * 1.2) > 0.25) {
+          _vLookGoal.copy(camera.position);
+        } else {
+          held.rawHand.getWorldPosition(_vLookGoal);
+        }
+      } else if (activePose === 'inspect_hand') {
+        armSides[1].rawHand.getWorldPosition(_vLookGoal);
+      } else if (activePose === 'inspect_outfit') {
+        _vLookGoal.set(Math.sin(sec * 1.8) * 0.14, headY * 0.72, 0.35);
+      } else if (activePose === 'touch_hair') {
+        _vLookGoal.set(0.14, headY * 0.98, 0.25);
+      } else if (activePose === 'look_around') {
+        _vLookGoal.set(Math.sin(sec * 1.3) * 0.7, headY * (0.95 + 0.15 * Math.cos(sec * 0.7)), 0.8);
+      } else if (now < hoverPointer.activeUntil && !isPatting) {
+        _vLookGoal.set(
+          THREE.MathUtils.clamp(hoverPointer.nx * 0.45, -0.45, 0.45),
+          THREE.MathUtils.clamp(headY * (0.94 + hoverPointer.ny * 0.25), headY * 0.65, headY * 1.20),
+          headY * 0.85,
+        );
+      } else {
+        if (now >= nextSaccadeAt) {
+          nextSaccadeAt = now + 1800 + Math.random() * 2000;
+          saccadeOffset.set((Math.random() - 0.5) * 0.10, (Math.random() - 0.5) * 0.08, 0);
+        }
+        _vLookGoal.copy(camera.position).add(saccadeOffset);
+      }
+      lookTarget.position.lerp(_vLookGoal, damp);
+
+      // 4. Blinking timer + fallback expressionManager
+      if (blinkPhase < 0 && now >= nextBlinkAt) {
+        blinkPhase = now;
+      }
+      if (blinkPhase >= 0) {
+        const bt = (now - blinkPhase) / 140;
+        if (bt >= 1) {
+          blinkAmount = 0;
+          blinkPhase = -1;
+          nextBlinkAt = now + 2400 + Math.random() * 3000;
+        } else {
+          blinkAmount = Math.sin(Math.PI * bt);
+        }
+      }
+      const squintGoal = (patSession.active && !isRoughPat) ? 0.58 : 0;
+      patSquint += (squintGoal - patSquint) * damp;
+
+      if (!hasRichMorphs) {
+        const targetPreset = MOOD_PRESETS[activeMood] || {};
+        const exprDamp = 1 - Math.exp(-8 * Math.min(dt, 0.05));
+        for (const name of EXPR_NAMES) {
+          const goal = targetPreset[name] || 0;
+          exprLevels[name] += (goal - exprLevels[name]) * exprDamp;
+          try { vrm.expressionManager.setValue(name, exprLevels[name]); } catch {}
+        }
+        const blinkScale = Math.max(0, 1 - Math.max(exprLevels.happy, exprLevels.angry * 0.5));
+        const flipBlink = (flipping && flipState.faceMorphs.Fcl_EYE_Close) ? flipState.faceMorphs.Fcl_EYE_Close * flipState.faceWeight : 0;
+        try { vrm.expressionManager.setValue('blink', Math.max(blinkAmount, patSquint, flipBlink) * blinkScale); } catch {}
+      }
+      return activeMood;
+    }
+
+    function applyRichMorphs(activeMood, openAmt, dt) {
+      if (!hasRichMorphs) return;
+      const now = performance.now();
+      const sec = now * 0.001;
+      const emoDamp = 1 - Math.exp(-9 * Math.min(dt, 0.05));
+      const fastDamp = 1 - Math.exp(-18 * Math.min(dt, 0.05));
+      const flipDamp = 1 - Math.exp(-22 * Math.min(dt, 0.05));
+
+      const goals = {};
+      for (const k of MANAGED_MORPHS) goals[k] = 0;
+
+      const moodDef = RICH_MOODS[activeMood] || RICH_MOODS.neutral;
+      for (const [k, v] of Object.entries(moodDef.upper)) goals[k] = (goals[k] || 0) + v;
+
+      const mouthSpeakScale = 1 - Math.min(1, openAmt * 1.4) * 0.85;
+      for (const [k, v] of Object.entries(moodDef.mouth)) goals[k] = (goals[k] || 0) + v * mouthSpeakScale;
+
+      if (activeMood === 'neutral' || activeMood === 'curious') {
+        goals.Fcl_BRW_Fun += 0.08 * (0.5 + 0.5 * Math.sin(sec * 0.8));
+      }
+      for (const k in vowelLevels) goals[k] += vowelLevels[k];
+
+      const eyeUsed = Math.max(
+        goals.Fcl_EYE_Joy || 0,
+        goals.Fcl_EYE_Close_L || 0,
+        goals.Fcl_EYE_Close_R || 0,
+        (goals.Fcl_EYE_Angry || 0) * 0.4,
+      );
+      goals.Fcl_EYE_Close = Math.max(blinkAmount, patSquint) * Math.max(0, 1 - eyeUsed);
+
+      const postSec = (!flipState.active && flipState.landedAt > 0) ? (now - flipState.landedAt) / 1000 : -1;
+      const pantEnv = (postSec >= 0 && postSec < 2.4) ? (1 - smoothstep(postSec / 2.4)) : 0;
+      const flipFaceOn = flipState.active && flipState.faceWeight > 0.001;
+      if (flipFaceOn) {
+        const fw = flipState.faceWeight;
+        const moodKeep = 1 - fw * 0.85;
+        for (const k of MANAGED_MORPHS) goals[k] *= moodKeep;
+        for (const [k, v] of Object.entries(flipState.faceMorphs)) {
+          if (k === 'Fcl_EYE_Close') {
+            goals[k] = Math.max(goals[k] || 0, v * fw);
+          } else {
+            goals[k] = (goals[k] || 0) + v * fw;
+          }
+        }
+      } else if (pantEnv > 0.01) {
+        goals.Fcl_BRW_Sorrow = (goals.Fcl_BRW_Sorrow || 0) + 0.14 * pantEnv;
+        if (openAmt < 0.08) {
+          goals.Fcl_MTH_A = (goals.Fcl_MTH_A || 0) + 0.24 * pantEnv * (0.5 + 0.5 * Math.sin(postSec * Math.PI * 2 * 2.1));
+        }
+      }
+
+      for (const k of MANAGED_MORPHS) {
+        const d = (flipFaceOn && flipState.faceWeight > 0.05) ? flipDamp : (FAST_MORPHS.has(k) ? fastDamp : emoDamp);
+        morphCurrent[k] += (THREE.MathUtils.clamp(goals[k], 0, 1) - morphCurrent[k]) * d;
+        setMorph(k, morphCurrent[k]);
+      }
+    }
 
     // ── Every frame ──
     const clock = new THREE.Clock();
-    let mouth = 0;
-    let loudest = 0.05;  // loudest recent level, so quiet and loud voices both move the mouth fully
+    let openAmt = 0;
+    let loudest = 0.05;
+    let prevCamThudY = 0;
     renderer.setAnimationLoop(() => {
+      const frameDt = Math.min(clock.getDelta(), 0.05);
+      const frameEndNow = performance.now();
       const level = loudness();
       loudest = Math.max(0.05, loudest * 0.995, level);
-      mouth += (level / loudest - mouth) * 0.5;  // smoothed so it does not flicker
-      vrm.expressionManager.setValue('aa', mouth);
-      vrm.update(clock.getDelta());
-      controls.update();  // runs the glide
+      openAmt = THREE.MathUtils.clamp(level / loudest, 0, 1);
+      updateVowels(openAmt, frameDt);
+      if (!hasRichMorphs) {
+        try { vrm.expressionManager.setValue('aa', openAmt); } catch {}
+      }
+
+      // 4x physics sub-stepping (240 Hz) during backflip & cloth settling prevents Verlet tunneling
+      const subSteps = (flipState.active || frameEndNow < flipState.settleUntil) ? 4 : 1;
+      const subDt = frameDt / subSteps;
+      let activeMood = 'neutral';
+      for (let s = 1; s <= subSteps; s++) {
+        const simNow = frameEndNow - frameDt * 1000 + (s / subSteps) * frameDt * 1000;
+        activeMood = animateInteraction(subDt, simNow);
+        vrm.update(subDt);
+      }
+
+      updateContactShadow();
+      if (bodyDebug.on) updateBodyDebug();
+      applyRichMorphs(activeMood, openAmt, frameDt);
+      updateBlush(activeMood, frameDt);
+      flushPendingVoice();
+      if (prevCamThudY !== 0) {
+        camera.position.y -= prevCamThudY;
+        controls.target.y -= prevCamThudY;
+        prevCamThudY = 0;
+      }
+      controls.update();
+      if (flipState.active) {
+        const flipT = (frameEndNow - flipState.startAt) / 1000;
+        if (flipT >= FLIP_T_LAND && flipT < FLIP_T_LAND + 0.38) {
+          const tl = flipT - FLIP_T_LAND;
+          prevCamThudY = -0.019 * Math.exp(-13 * tl) * Math.sin(34 * tl);
+          camera.position.y += prevCamThudY;
+          controls.target.y += prevCamThudY;
+        }
+      }
       renderer.render(scene, camera);
     });
   </script>
 </body>
 </html>
+
