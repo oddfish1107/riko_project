@@ -259,7 +259,12 @@ def main():
                 continue
             print(f"You:  {label or text}")
             viewer.set_status("thinking", user_text=label or text, reply_text="")
-            answer, mood = llm.reply_with_mood(text, cfg, history_user_text=history_note)
+            answer, mood = llm.reply_with_mood(
+                text,
+                cfg,
+                history_user_text=history_note,
+                on_status=lambda st, detail: viewer.set_status("thinking", user_text=label or text, reply_text=f"({detail})") if st == "searching" else None,
+            )
             last_reply = answer
             if kind != "event":
                 pose = infer_pose_from_dialogue(text, answer)

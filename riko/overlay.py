@@ -46,6 +46,15 @@ class LineWaveOverlay:
             "core": "#f3e8ff",
             "title": "Aiko · Thinking...",
         },
+        "searching": {
+            "border": "#d97706",
+            "dot": "#fbbf24",
+            "glow": "#92400e",
+            "mid": "#f59e0b",
+            "high": "#fde68a",
+            "core": "#fffbeb",
+            "title": "Aiko · Searching the Internet...",
+        },
         "voicing": {
             "border": "#be185d",
             "dot": "#f472b6",
@@ -277,14 +286,15 @@ class LineWaveOverlay:
         n_pts = 64
         coords = []
 
-        if mode in ("thinking", "voicing"):
-            base_amp = 6.5 * amp_scale
+        if mode in ("thinking", "voicing", "searching"):
+            base_amp = (9.0 if mode == "searching" else 6.5) * amp_scale
+            speed = 2.1 if mode == "searching" else 1.4
             for i in range(n_pts + 1):
                 u = i / n_pts
                 env = math.sin(math.pi * u) ** 1.6
                 y = cy + env * base_amp * (
-                    0.7 * math.sin(u * math.tau * 2.2 - self._phase * 1.4 + phase_shift)
-                    + 0.35 * math.sin(u * math.tau * 4.5 + self._phase * 0.9)
+                    0.7 * math.sin(u * math.tau * 2.4 - self._phase * speed + phase_shift)
+                    + 0.35 * math.sin(u * math.tau * 4.8 + self._phase * (speed * 0.7))
                 )
                 coords.extend((x0 + u * span, y))
             return coords

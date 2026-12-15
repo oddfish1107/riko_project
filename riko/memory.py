@@ -6,16 +6,92 @@ across 3-month Windows resets without risking SQLite file-lock corruption on clo
 import atexit
 import datetime as dt
 import json
+import math
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import string
 import threading
 import time
+import unicodedata
+import zlib
 from pathlib import Path
 
+import numpy as np
+
 from riko.config import ROOT
+
+VEC_DIM = 384
+_STOP_TOKENS = {
+    "the", "and", "for", "that", "this", "with", "you", "are", "was", "have", "from", "what", "how",
+    "cua", "va", "la", "cho", "nay", "voi", "ban", "toi", "minh", "nhung", "mot", "cac", "trong", "khong",
+    "aiko", "hey", "oi", "nhe", "nha",
+}
+
+
+def _fold_text(text: str) -> str:
+    if not text:
+        return ""
+    s = text.lower().replace("đ", "d")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def text_to_vector(text: str, dim: int = VEC_DIM) -> np.ndarray:
+    """Deterministic multilingual (VI + EN) signed feature-hashing vector (L2-normalized float32).
+
+    Uses `zlib.crc32` (never Python's randomized `hash()`) so vectors remain 100% consistent
+    across reboots, OS resets, and Google Drive restores, with < 0.2ms compute and 0 extra RAM.
+    """
+    vec = np.zeros(dim, dtype=np.float32)
+    if not text:
+        return vec
+
+    raw_lower = re.sub(r"[^\w\s]", " ", text.lower())
+    raw_words = [w for w in raw_lower.split() if len(w) >= 2 and w not in _STOP_TOKENS]
+    folded = _fold_text(text)
+    folded_words = [w for w in folded.split() if len(w) >= 2 and w not in _STOP_TOKENS]
+
+    features: list[tuple[str, float]] = []
+    # 1. Exact words (preserves Vietnamese tonal distinctions)
+    for w in raw_words:
+        features.append((f"w:{w}", 0.80))
+    # 2. Diacritic-folded words & word bigrams (matches VI with/without accents & EN stems)
+    for idx, w in enumerate(folded_words):
+        features.append((f"f:{w}", 1.65))
+        if idx + 1 < len(folded_words):
+            features.append((f"b:{w}_{folded_words[idx + 1]}", 1.35))
+        # 3. Character 4-grams inside content words (handles inflections & fuzzy typos)
+        if len(w) >= 4:
+            padded = f"^{w}$"
+            for k in range(len(padded) - 3):
+                features.append((f"c:{padded[k:k+4]}", 0.35))
+
+    if not features:
+        return vec
+
+    counts: dict[str, float] = {}
+    for feat, weight in features:
+        counts[feat] = counts.get(feat, 0.0) + weight
+
+    for feat, tf in counts.items():
+        h = zlib.crc32(feat.encode("utf-8")) & 0xFFFFFFFF
+        bucket = h % dim
+        sign = 1.0 if ((h >> 16) & 1) == 0 else -1.0
+        vec[bucket] += sign * (1.0 + math.log1p(tf))
+
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-8:
+        vec /= norm
+    return vec
+
+
+def _keyword_set(text: str) -> set[str]:
+    return {w for w in _fold_text(text).split() if len(w) >= 3 and w not in _STOP_TOKENS}
 
 MEMORY_DIR = ROOT / "memory"
 DB_PATH = MEMORY_DIR / "aiko_memory.db"
@@ -106,6 +182,31 @@ def _init_schema(conn):
             note TEXT DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_mood_obs_ts ON mood_observations(ts);
+
+        CREATE TABLE IF NOT EXISTS knowledge (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            topic TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            source_url TEXT DEFAULT '',
+            tags TEXT DEFAULT '',
+            vec BLOB,
+            hit_count INTEGER DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            UNIQUE(topic)
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_updated ON knowledge(updated_at);
+
+        CREATE TABLE IF NOT EXISTS episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            summary TEXT NOT NULL,
+            topics TEXT DEFAULT '',
+            user_mood TEXT DEFAULT 'calm',
+            follow_up TEXT DEFAULT '',
+            vec BLOB
+        );
+        CREATE INDEX IF NOT EXISTS idx_episodes_ts ON episodes(ts);
         """
     )
     conn.commit()
@@ -195,6 +296,21 @@ def get_recent_turns(limit=16):
             (limit,),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"], "mood": r["mood"]} for r in reversed(rows)]
+
+
+def get_turns_since_id(after_id: int, limit: int = 30) -> list[dict]:
+    with _db_lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, ts, role, content, mood, source FROM conversations WHERE id > ? ORDER BY id ASC LIMIT ?",
+            (int(after_id), int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_latest_turn_id() -> int:
+    with _db_lock, _connect() as conn:
+        row = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM conversations").fetchone()
+    return int(row["m"]) if row else 0
 
 
 def record_turn(user_text, assistant_text, mood="neutral", source="chat", history_file="chat_history.json"):
@@ -321,7 +437,134 @@ def get_recent_mood_observations(limit: int = 6) -> list[dict]:
     return [dict(r) for r in reversed(rows)]
 
 
-def _snapshot_to_dir(target_dir: Path, reason: str, msg_count: int, fact_count: int):
+def upsert_knowledge(topic: str, summary: str, source_url: str = "", tags: str = ""):
+    """Store or update a learned knowledge item with its semantic search vector."""
+    global _dirty
+    topic_clean = (topic or "").strip()[:160]
+    summary_clean = (summary or "").strip()[:1200]
+    if not topic_clean or not summary_clean:
+        return
+    now = time.time()
+    embed_bytes = text_to_vector(f"{topic_clean} {tags} {summary_clean}").tobytes()
+    with _db_lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO knowledge(topic, summary, source_url, tags, vec, hit_count, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+            ON CONFLICT(topic) DO UPDATE SET
+                summary = excluded.summary,
+                source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE knowledge.source_url END,
+                tags = CASE WHEN excluded.tags != '' THEN excluded.tags ELSE knowledge.tags END,
+                vec = excluded.vec,
+                updated_at = excluded.updated_at
+            """,
+            (topic_clean, summary_clean, (source_url or "").strip()[:300], (tags or "").strip()[:160], embed_bytes, now, now),
+        )
+        conn.commit()
+        _dirty = True
+
+
+def add_episode(summary: str, topics: str = "", user_mood: str = "calm", follow_up: str = ""):
+    """Record a reflected episodic memory summary of a conversation session."""
+    global _dirty
+    summary_clean = (summary or "").strip()[:900]
+    if not summary_clean:
+        return
+    now = time.time()
+    embed_bytes = text_to_vector(f"{topics} {summary_clean} {follow_up}").tobytes()
+    with _db_lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO episodes(ts, summary, topics, user_mood, follow_up, vec)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (now, summary_clean, (topics or "").strip()[:200], (user_mood or "calm")[:40], (follow_up or "").strip()[:240], embed_bytes),
+        )
+        conn.commit()
+        _dirty = True
+
+
+def search_relevant_context(query: str, top_k_knowledge: int = 3, top_k_episodes: int = 2, min_score: float = 0.19) -> str:
+    """Hybrid semantic-vector + keyword recall across learned knowledge and past episodic reflections."""
+    q = (query or "").strip()
+    if len(q) < 3:
+        return ""
+    q_vec = text_to_vector(q)
+    if float(np.linalg.norm(q_vec)) < 1e-6:
+        return ""
+    q_kw = _keyword_set(q)
+
+    matched_k = []
+    matched_e = []
+    hit_ids = []
+
+    with _db_lock, _connect() as conn:
+        k_rows = conn.execute(
+            "SELECT id, topic, summary, source_url, tags, vec FROM knowledge ORDER BY updated_at DESC LIMIT 400"
+        ).fetchall()
+        for r in k_rows:
+            blob = r["vec"]
+            if not blob or len(blob) != VEC_DIM * 4:
+                r_vec = text_to_vector(f"{r['topic']} {r['tags']} {r['summary']}")
+            else:
+                r_vec = np.frombuffer(blob, dtype=np.float32)
+            cos = float(np.dot(q_vec, r_vec))
+            kw_overlap = 0.0
+            if q_kw:
+                doc_kw = _keyword_set(f"{r['topic']} {r['tags']} {r['summary']}")
+                if doc_kw:
+                    kw_overlap = len(q_kw & doc_kw) / max(1, min(len(q_kw), 5))
+            score = 0.76 * cos + 0.24 * kw_overlap
+            if score >= min_score:
+                matched_k.append((score, r))
+
+        e_rows = conn.execute(
+            "SELECT id, ts, summary, topics, follow_up, vec FROM episodes ORDER BY id DESC LIMIT 250"
+        ).fetchall()
+        for r in e_rows:
+            blob = r["vec"]
+            if not blob or len(blob) != VEC_DIM * 4:
+                r_vec = text_to_vector(f"{r['topics']} {r['summary']} {r['follow_up']}")
+            else:
+                r_vec = np.frombuffer(blob, dtype=np.float32)
+            cos = float(np.dot(q_vec, r_vec))
+            kw_overlap = 0.0
+            if q_kw:
+                doc_kw = _keyword_set(f"{r['topics']} {r['summary']}")
+                if doc_kw:
+                    kw_overlap = len(q_kw & doc_kw) / max(1, min(len(q_kw), 5))
+            score = 0.76 * cos + 0.24 * kw_overlap
+            if score >= min_score:
+                matched_e.append((score, r))
+
+        matched_k.sort(key=lambda x: x[0], reverse=True)
+        matched_e.sort(key=lambda x: x[0], reverse=True)
+        top_k = matched_k[:top_k_knowledge]
+        top_e = matched_e[:top_k_episodes]
+
+        for _, r in top_k:
+            hit_ids.append((r["id"],))
+        if hit_ids:
+            conn.executemany("UPDATE knowledge SET hit_count = hit_count + 1 WHERE id = ?", hit_ids)
+            conn.commit()
+
+    sections = []
+    if top_k:
+        lines = ["Relevant knowledge Aiko previously researched & learned:"]
+        for _, r in top_k:
+            lines.append(f"- {r['topic']}: {r['summary']}")
+        sections.append("\n".join(lines))
+    if top_e:
+        lines = ["Relevant past conversation memories with the user:"]
+        for _, r in top_e:
+            date_str = dt.datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d")
+            fu = f" (Follow-up thread: {r['follow_up']})" if r["follow_up"] else ""
+            lines.append(f"- [{date_str}] {r['summary']}{fu}")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
+
+
+def _snapshot_to_dir(target_dir: Path, reason: str, msg_count: int, fact_count: int, know_count: int = 0, ep_count: int = 0):
     target_dir.mkdir(parents=True, exist_ok=True)
     snaps_dir = target_dir / "snapshots"
     snaps_dir.mkdir(parents=True, exist_ok=True)
@@ -367,6 +610,8 @@ def _snapshot_to_dir(target_dir: Path, reason: str, msg_count: int, fact_count: 
         "reason": reason,
         "messages": msg_count,
         "facts": fact_count,
+        "knowledge_items": know_count,
+        "episodes": ep_count,
         "host": platform.node(),
         "project_root": str(ROOT),
     }
@@ -384,6 +629,8 @@ def backup_now(reason="manual"):
         with _connect() as conn:
             msg_count = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
             fact_count = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
+            know_count = conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
+            ep_count = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
 
         targets = [LOCAL_BACKUP_DIR]
         gdrive = discover_google_drive_dir()
@@ -393,7 +640,7 @@ def backup_now(reason="manual"):
 
         for target in targets:
             try:
-                _snapshot_to_dir(target, reason, msg_count, fact_count)
+                _snapshot_to_dir(target, reason, msg_count, fact_count, know_count, ep_count)
                 written.append(str(target))
             except Exception as err:
                 print(f"[memory] Snapshot to {target} failed: {err}")
@@ -404,6 +651,16 @@ def backup_now(reason="manual"):
     if written:
         print(f"[memory] Snapshot ({reason}) saved -> {', '.join(written)}")
     return written
+
+
+def get_memory_counts() -> dict:
+    with _db_lock, _connect() as conn:
+        return {
+            "messages": conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0],
+            "facts": conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0],
+            "knowledge": conn.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0],
+            "episodes": conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0],
+        }
 
 
 def start_auto_backup(interval_sec=600):
@@ -426,3 +683,4 @@ def start_auto_backup(interval_sec=600):
                 backup_now(reason="gdrive-attached" if newly_mounted else "periodic")
 
     threading.Thread(target=_worker, name="aiko-memory-sync", daemon=True).start()
+

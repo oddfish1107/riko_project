@@ -49,7 +49,7 @@ from main import (
     infer_pose_from_dialogue,
     pick_curiosity_topic,
 )
-from riko import affect, asr, llm, memory, prosody, tts, updater, viewer, vrm_inspect, wake
+from riko import affect, asr, learner, llm, memory, prosody, tts, updater, viewer, vrm_inspect, wake
 from riko.config import ROOT, load_config
 from riko.overlay import LineWaveOverlay
 
@@ -639,12 +639,18 @@ class AikoDesktopDaemon:
                 viewer.set_status("thinking", user_text=label or text, reply_text="")
                 self.overlay.set_state("thinking", subtitle=f"You: {label or text}", title=f"{self.name} · Thinking...")
 
+                def _on_llm_status(st_mode: str, detail: str):
+                    if st_mode == "searching":
+                        viewer.set_status("thinking", user_text=label or text, reply_text=f"({detail})")
+                        self.overlay.set_state("searching", subtitle=detail, title=f"{self.name} · Searching Internet...")
+
                 answer, mood = llm.reply_with_mood(
                     text,
                     self.cfg,
                     history_user_text=history_note,
                     source=source,
                     extra_context=extra_context,
+                    on_status=_on_llm_status,
                 )
                 last_reply = answer
                 if kind != "event":
@@ -729,16 +735,29 @@ class AikoDesktopDaemon:
 
         def _on_test_wave(_icon, _item):
             st = affect.tick_affect()
+            counts = memory.get_memory_counts()
             v = st.get("valence", 0.2)
             b = st.get("boredom", 0.0)
             mood_word = "happy & lively" if v >= 0.45 else ("a bit bored" if b >= 0.5 else "attentive & content")
-            wake_str = "Say 'Aiko' anytime, or press " if self.hands_free_enabled else "Press "
-            hk_hint = " / ".join(self._active_hotkeys[:2]) or "Tray Menu"
             self.overlay.flash_notice(
                 f"{self.name} 24/7 · Feeling {mood_word}",
-                f"{wake_str}{hk_hint} to chat!",
-                duration=3.4,
+                f"Memory: {counts['messages']} msgs · {counts['facts']} facts · {counts['knowledge']} web/learned topics",
+                duration=3.6,
             )
+
+        def _on_reflect_now(_icon, _item):
+            def _job():
+                self.overlay.flash_notice(f"{self.name} · Self-Learning", "Reflecting on recent chats & updating memory...", duration=2.4)
+                ok = learner.run_reflection_now(self.cfg, llm.call_llm_plain)
+                counts = memory.get_memory_counts()
+                msg = (
+                    f"Learned! Now holding {counts['facts']} user facts & {counts['knowledge']} knowledge topics."
+                    if ok
+                    else f"Memory up to date ({counts['facts']} facts, {counts['knowledge']} topics)."
+                )
+                memory.backup_now(reason="reflection")
+                self.overlay.flash_notice(f"{self.name} · Memory Consolidated", msg, duration=3.2)
+            threading.Thread(target=_job, daemon=True).start()
 
         def _on_toggle_wake(_icon, _item):
             self.hands_free_enabled = not self.hands_free_enabled
@@ -792,6 +811,7 @@ class AikoDesktopDaemon:
                 checked=lambda _item: affect.is_dnd_active(),
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Reflect & Consolidate Memory Now", _on_reflect_now),
             pystray.MenuItem("Check for Updates Now (Codespaces)", _on_check_updates),
             pystray.MenuItem("Backup Memory to Google Drive Now", _on_backup),
             pystray.MenuItem(

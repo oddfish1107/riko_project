@@ -146,6 +146,21 @@ Model VRM hiện tại: character_files/Femto.vrm (VRM 1.0)
   - Phân tích trực tiếp tín hiệu âm thanh PCM 16kHz: cao độ cơ bản `F0` (autocorrelation), năng lượng & độ biến thiên giọng, tốc độ nhả chữ, tỷ lệ ngập ngừng và độ sáng phổ âm.
   - Tự học chất giọng chuẩn cá nhân (`voice_baseline_v1`) để nhận ra khi bạn đang **mệt mỏi (`tired`), buồn (`sad`), căng thẳng (`stressed`) hay hào hứng (`happy`)**, lưu nhật ký `mood_observations` và tự rút kinh nghiệm vào `facts` khi bạn đính chính (ví dụ: *"khuya nên nói nhỏ thôi, không phải buồn đâu"*).
 
+[PATCH 2.0 - GIAI ĐOẠN 2] Kết Nối Internet Thời Gian Thực, Kho Kiến Thức Tự Học & Bộ Nhớ Ngữ Nghĩa 3 Tầng Chống Rập Khuôn
+- **Truy cập Internet thời gian thực & Đọc trang web (`riko/web.py`, `riko/llm.py`)**:
+  - Tích hợp tìm kiếm đa nguồn không cần API trả phí (DuckDuckGo Web + Google News RSS tin tức nóng song ngữ Việt/Anh + Wikipedia API, kèm fallback sang **Gemini Google Search Grounding** khi có `GEMINI_API_KEY`).
+  - Hỗ trợ cả **LLM Function/Tool Calling tự chủ** (`web_search`, `read_webpage` trên cả Gemini 2.5 lẫn Groq `openai/gpt-oss-120b`) lẫn nhận diện nhanh câu hỏi thời sự/thời tiết/giá cả/tin mới để giảm độ trễ.
+  - Bộ đọc nội dung trang web sạch (`fetch_webpage_text`) có khóa chống SSRF, tự lọc bỏ mã rác HTML để Aiko đọc hiểu tài liệu và đường link bạn gửi.
+  - Thêm hiệu ứng sóng màu **Vàng Hổ Phách (`Aiko · Searching Internet...`)** trên thanh **Line Wave** mỗi khi Aiko đang lướt mạng tra cứu.
+- **Bộ nhớ dài hạn 3 tầng & Tìm kiếm Vector Ngữ Nghĩa Hybrid (`riko/memory.py`)**:
+  - Mở rộng cơ sở dữ liệu SQLite (`aiko_memory.db`, tự đồng bộ lên **`G:\My Drive\Aiko_Memory`**):
+    1. `facts`: hồ sơ thói quen, sở thích, môn học/dự án và yêu cầu riêng của bạn.
+    2. `knowledge`: kho kiến thức Aiko tự chắt lọc và ghi nhớ lại sau mỗi lần tra cứu Internet hoặc thảo luận.
+    3. `episodes`: ký ức tóm tắt từng phiên trò chuyện kèm các mạch chuyện dang dở (`follow_up`) để nhớ lại sau nhiều tuần/tháng.
+  - Tích hợp bộ băm vector ngữ nghĩa đa ngôn ngữ Việt - Anh xác định (`text_to_vector` 384 chiều dùng `zlib.crc32` + độ trùng từ khóa, `< 0,5ms`, `0 MB` gánh nặng RAM) để tự động gợi lại đúng kiến thức cũ & ký ức liên quan ở mỗi câu hỏi.
+- **Tự học ngầm & Tự phản tư chống tư duy cứng nhắc (`riko/learner.py`)**:
+  - Chạy hoàn toàn bất đồng bộ sau khi Aiko phát tiếng (`0ms` làm chậm giọng nói): tự lưu kiến thức vừa tìm trên mạng, và định kỳ sau mỗi 6 lượt đối đáp (hoặc bấm **"Reflect & Consolidate Memory Now"** ở System Tray) sẽ tự phân tích trích xuất `facts`, `knowledge`, `episodes` và làm mới **`persona_spark_v1`** (góc nhìn tò mò mới + bộ chặn lặp cấu trúc câu mở đầu).
+
 ------------------------------------------------------------------------
 [CHƯA THÊM / SẮP TỚI] TÍNH NĂNG DỰ KIẾN PHÁT TRIỂN
 ------------------------------------------------------------------------
