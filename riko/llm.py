@@ -6,7 +6,7 @@ from google import genai
 from google.genai import types
 from openai import OpenAI
 
-from riko import memory
+from riko import affect, memory
 from riko.config import need_key
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -200,7 +200,7 @@ def _call_llm(cfg, system_prompt, messages):
     return response.output_text
 
 
-def reply_with_mood(user_text, cfg, history_user_text=None, source="chat"):
+def reply_with_mood(user_text, cfg, history_user_text=None, source="chat", extra_context=""):
     """Get (answer, mood) from Gemini/Groq and persist to SQLite + chat_history.json."""
     turns = memory.get_recent_turns(limit=16)
     recent = _build_recent_messages(turns)
@@ -211,6 +211,11 @@ def reply_with_mood(user_text, cfg, history_user_text=None, source="chat"):
     facts_summary = memory.get_facts_summary()
     if facts_summary:
         system_prompt += "\n\n" + facts_summary
+    inner_state = affect.describe_inner_state()
+    if inner_state:
+        system_prompt += "\n\n" + inner_state
+    if extra_context:
+        system_prompt += "\n" + extra_context.strip()
 
     answer, mood = "", "neutral"
     for attempt in range(2):

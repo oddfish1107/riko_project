@@ -94,6 +94,18 @@ def _init_schema(conn):
             value TEXT NOT NULL,
             updated_at REAL NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS mood_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts REAL NOT NULL,
+            detected_mood TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            pitch_hz REAL DEFAULT 0.0,
+            energy_rms REAL DEFAULT 0.0,
+            tempo_hz REAL DEFAULT 0.0,
+            note TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_mood_obs_ts ON mood_observations(ts);
         """
     )
     conn.commit()
@@ -255,6 +267,58 @@ def get_facts_summary(max_facts=25):
     for r in rows:
         lines.append(f"- [{r['category']}] {r['key']}: {r['value']}")
     return "\n".join(lines)
+
+
+def get_state_json(key: str, default=None):
+    with _db_lock, _connect() as conn:
+        row = conn.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return default
+    try:
+        return json.loads(row["value"])
+    except Exception:
+        return default
+
+
+def set_state_json(key: str, obj, mark_dirty: bool = True):
+    global _dirty
+    now = time.time()
+    raw = json.dumps(obj, ensure_ascii=False)
+    with _db_lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO state(key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, raw, now),
+        )
+        conn.commit()
+        if mark_dirty:
+            _dirty = True
+
+
+def record_mood_observation(detected_mood: str, confidence: float, pitch_hz: float = 0.0, energy_rms: float = 0.0, tempo_hz: float = 0.0, note: str = ""):
+    global _dirty
+    now = time.time()
+    with _db_lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO mood_observations(ts, detected_mood, confidence, pitch_hz, energy_rms, tempo_hz, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (now, detected_mood, float(confidence), float(pitch_hz), float(energy_rms), float(tempo_hz), (note or "")[:200]),
+        )
+        conn.commit()
+        _dirty = True
+
+
+def get_recent_mood_observations(limit: int = 6) -> list[dict]:
+    with _db_lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT ts, detected_mood, confidence, note FROM mood_observations ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in reversed(rows)]
 
 
 def _snapshot_to_dir(target_dir: Path, reason: str, msg_count: int, fact_count: int):

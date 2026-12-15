@@ -1,14 +1,14 @@
-r"""Aiko 24/7 Desktop Assistant for Windows.
+r"""Aiko 24/7 Desktop Assistant for Windows (Patch 1.2).
 
-- Lives quietly in the Windows System Tray (0% CPU when idle).
-- Press Alt+Space (or Ctrl+Shift+A, or click "Talk to Aiko" in the tray) anytime:
-  a sleek audio-reactive Line Wave pill glides onto screen, listens with auto-VAD,
-  thinks via Gemini 2.5 (with Groq fallback), speaks with live waveform sync,
-  then smoothly hides back into the System Tray.
-- Automatically backs up Aiko's SQLite memory to Google Drive + D:\Aiko_Memory_Backup.
-- Still serves the full 3D VRM Avatar at http://127.0.0.1:8080 whenever opened.
+- Lives quietly in the Windows System Tray (0% UI/GPU when idle).
+- Hands-Free Wake Word ("Aiko", "Aiko ơi", "Hey Aiko") + 18s natural follow-up conversation window,
+  alongside global hotkeys Alt+Space / Ctrl+Shift+Space / Ctrl+Shift+A.
+- Acoustic Voice-Tone Prosody & Emotion Sensing (`riko/prosody.py`) + Self-Calibrating User Baseline.
+- Inner Consciousness & Polite Proactive Initiative (`riko/affect.py`) with fullscreen & DND guardrails.
+- Automatic SQLite memory backup to Google Drive + D:\Aiko_Memory_Backup & OTA updates from Codespaces.
 """
 import argparse
+import collections
 import ctypes
 from ctypes import wintypes
 import os
@@ -49,12 +49,13 @@ from main import (
     infer_pose_from_dialogue,
     pick_curiosity_topic,
 )
-from riko import asr, llm, memory, tts, updater, viewer, vrm_inspect
+from riko import affect, asr, llm, memory, prosody, tts, updater, viewer, vrm_inspect, wake
 from riko.config import ROOT, load_config
 from riko.overlay import LineWaveOverlay
 
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_NAME = "AikoAssistant247"
+PREFS_KEY = "desktop_prefs_v1"
 
 # Win32 Hotkey constants
 WM_HOTKEY = 0x0312
@@ -112,17 +113,19 @@ def _make_tray_icon_image(size=64) -> Image.Image:
 
 
 def is_autostart_enabled() -> bool:
+    if winreg is None:
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, RUN_REG_NAME)
             return bool(val)
-    except FileNotFoundError:
-        return False
     except OSError:
         return False
 
 
 def set_autostart(enable: bool):
+    if winreg is None:
+        return
     vbs_launcher = ROOT / "start_aiko_247.vbs"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
         if enable:
@@ -136,6 +139,8 @@ def set_autostart(enable: bool):
 
 
 def _current_win32_desktop_name() -> str:
+    if os.name != "nt":
+        return "posix"
     try:
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -159,10 +164,19 @@ class AikoDesktopDaemon:
         self._mutex_handle = mutex_handle
         self.updated_sha = updated_sha
 
+        aw = cfg.get("awareness") or {}
+        self.hands_free_enabled = bool(aw.get("hands_free_wake", True))
+        self.followup_window_sec = max(5.0, float(aw.get("followup_window_sec", 18.0)))
+
         self._rec_lock = threading.Lock()
-        self._is_listening = False
-        self._rec_stop_requested = False
+        self._manual_summon = False
+        self._pending_manual_summon = False
+        self._manual_stop_now = False
         self._rec_cancelled = False
+        self._capturing_utt = False
+        self._followup_until = 0.0
+        self._post_speak_mute_until = 0.0
+
         self._playback_abort = threading.Event()
         self._busy_turn = threading.Event()
 
@@ -171,102 +185,273 @@ class AikoDesktopDaemon:
         self.tray_icon = None
         self.show_startup_wave = show_startup_wave
 
-    # ── Native Microphone Recording with Live Waveform + Auto-VAD ──
+    def _load_prefs(self):
+        prefs = memory.get_state_json(PREFS_KEY)
+        if isinstance(prefs, dict) and "hands_free_wake" in prefs:
+            self.hands_free_enabled = bool(prefs["hands_free_wake"])
+
+    def _save_prefs(self):
+        memory.set_state_json(PREFS_KEY, {"hands_free_wake": self.hands_free_enabled}, mark_dirty=True)
+
+    @property
+    def _is_actively_interacting(self) -> bool:
+        return (
+            self._busy_turn.is_set()
+            or self._manual_summon
+            or self._capturing_utt
+            or (time.monotonic() < self._followup_until)
+        )
+
+    # ── Unified Single-Stream Mic Monitor (Hands-Free "Aiko" Wake + Follow-Up + Alt+Space) ──
 
     def toggle_listen(self):
         with self._rec_lock:
-            if self._is_listening:
-                # Second press finishes & sends right away
-                self._rec_stop_requested = True
+            if self._manual_summon:
+                # Second press finishes & sends immediately
+                self._manual_stop_now = True
                 return
             if self._busy_turn.is_set():
-                # Interrupt ongoing speech playback if user summons Aiko mid-sentence
+                # Interrupt ongoing speech playback and immediately listen after abort
+                self._pending_manual_summon = True
                 self._playback_abort.set()
                 return
-            self._is_listening = True
-            self._rec_stop_requested = False
+            self._manual_summon = True
+            self._manual_stop_now = False
             self._rec_cancelled = False
-
-        threading.Thread(target=self._record_mic_worker, name="aiko-mic-vad", daemon=True).start()
 
     def cancel_current_action(self):
         with self._rec_lock:
-            if self._is_listening:
-                self._rec_cancelled = True
-                self._rec_stop_requested = True
+            self._rec_cancelled = True
+            self._manual_stop_now = True
+            self._manual_summon = False
+            self._pending_manual_summon = False
+            self._followup_until = 0.0
         self._playback_abort.set()
 
-    def _record_mic_worker(self):
+    def _always_on_mic_loop(self):
+        """Single owner of `sd.InputStream` handling passive wake-word, follow-up window, and manual Alt+Space."""
         sr = asr.SAMPLE_RATE
-        block_dur = 0.04  # 40ms blocks (25 Hz updates -> interpolated to 60 FPS by overlay)
+        block_dur = 0.04  # 40ms blocks (25 Hz)
         block_size = int(sr * block_dur)
-        chunks = []
+        last_reject_mono = 0.0
 
-        speech_frames = 0
-        silence_after_speech = 0.0
-        total_time = 0.0
-        noise_floor = 0.008
+        while not self.stop_event.is_set():
+            # Wait while Aiko is thinking/speaking or during the 380ms post-speaker reverb guard
+            now_m = time.monotonic()
+            if self._busy_turn.is_set() or now_m < self._post_speak_mute_until:
+                time.sleep(0.06)
+                continue
 
-        self.overlay.set_state("listening", subtitle="", title="Listening... (speak now · Alt+Space to send)")
-
-        def _callback(indata, _frames, _time_info, _status):
-            mono = indata[:, 0].copy()
-            chunks.append(mono)
-            rms, low, mid, high = _compute_spectral_bands(mono, sr)
-            self.overlay.set_audio_bands(rms, low, mid, high)
-
-        try:
-            with sd.InputStream(samplerate=sr, channels=1, dtype="float32", blocksize=block_size, callback=_callback):
-                while not self.stop_event.is_set():
-                    time.sleep(block_dur)
-                    total_time += block_dur
-
-                    with self._rec_lock:
-                        if self._rec_stop_requested:
-                            break
-
-                    if not chunks:
-                        continue
-                    latest = chunks[-1]
-                    rms_raw = float(np.sqrt(np.mean(np.square(latest))))
-
-                    if speech_frames < 6 and total_time < 0.4:
-                        noise_floor = 0.85 * noise_floor + 0.15 * max(0.004, min(0.025, rms_raw))
-
-                    speech_thresh = max(0.014, noise_floor * 2.4)
-                    if rms_raw >= speech_thresh:
-                        speech_frames += 1
-                        silence_after_speech = 0.0
-                    elif speech_frames >= 5:
-                        silence_after_speech += block_dur
-                        # Auto-stop after 1.25s of silence once user finished speaking
-                        if silence_after_speech >= 1.25:
-                            break
-
-                    # Auto-timeout if silent for 8s without speaking, or max 25s clip
-                    if (speech_frames < 5 and total_time >= 8.0) or total_time >= 25.0:
-                        break
-        except Exception as err:
-            print(f"[mic] Microphone capture error: {err}")
-            self.overlay.flash_notice("Microphone error", str(err), duration=3.5)
             with self._rec_lock:
-                self._is_listening = False
-            return
+                if self._pending_manual_summon:
+                    self._pending_manual_summon = False
+                    self._manual_summon = True
+                    self._manual_stop_now = False
+                    self._rec_cancelled = False
+                want_stream = (
+                    self._manual_summon
+                    or (now_m < self._followup_until)
+                    or self.hands_free_enabled
+                )
 
-        with self._rec_lock:
-            cancelled = self._rec_cancelled
-            self._is_listening = False
+            if not want_stream:
+                time.sleep(0.12)
+                continue
 
-        if cancelled or not chunks or speech_frames < 3:
-            self.overlay.set_state("idle", subtitle="", auto_hide_sec=0.25)
-            return
+            q = collections.deque(maxlen=800)
+            preroll = collections.deque(maxlen=12)  # 0.48s pre-roll preserves initial "Ai-" of "Aiko"
+            utt_chunks = []
+            speech_frames = 0
+            silence_sec = 0.0
+            active_utt_sec = 0.0
+            manual_wait_sec = 0.0
+            noise_floor = 0.007
+            active_mode = "passive"  # 'passive' | 'followup' | 'manual'
+            overlay_mode_shown = ""
 
-        pcm = np.concatenate(chunks)
-        wav_bytes = asr.pcm_to_wav_bytes(pcm, sample_rate=sr)
-        if wav_bytes:
-            viewer.push_input("audio", wav_bytes)
-        else:
-            self.overlay.set_state("idle", auto_hide_sec=0.25)
+            def _mic_cb(indata, _frames, _time_info, _status):
+                q.append(indata[:, 0].copy())
+
+            stream_payload = None
+            try:
+                with sd.InputStream(samplerate=sr, channels=1, dtype="float32", blocksize=block_size, callback=_mic_cb):
+                    while not self.stop_event.is_set() and not self._busy_turn.is_set():
+                        if not q:
+                            time.sleep(0.015)
+                            # Check follow-up expiration even during quiet moments
+                            now_m = time.monotonic()
+                            with self._rec_lock:
+                                is_man = self._manual_summon
+                                in_fu = now_m < self._followup_until
+                            if not is_man and not in_fu and overlay_mode_shown == "followup" and speech_frames < 3:
+                                self.overlay.set_state("idle", auto_hide_sec=0.2)
+                                overlay_mode_shown = ""
+                                if not self.hands_free_enabled:
+                                    break
+                            continue
+
+                        chunk = q.popleft()
+                        now_m = time.monotonic()
+
+                        with self._rec_lock:
+                            if self._rec_cancelled:
+                                self._rec_cancelled = False
+                                self._manual_summon = False
+                                self._manual_stop_now = False
+                                self._capturing_utt = False
+                                utt_chunks.clear()
+                                speech_frames = 0
+                                self.overlay.set_state("idle", subtitle="", auto_hide_sec=0.2)
+                                overlay_mode_shown = ""
+                                if not self.hands_free_enabled:
+                                    break
+                                continue
+
+                            is_man = self._manual_summon
+                            stop_now = self._manual_stop_now
+                            in_fu = now_m < self._followup_until
+
+                        # Determine desired mode for this frame
+                        if is_man:
+                            if active_mode != "manual":
+                                active_mode = "manual"
+                                if speech_frames == 0:
+                                    utt_chunks = list(preroll)
+                                manual_wait_sec = 0.0
+                            if overlay_mode_shown != "listening":
+                                self.overlay.set_state(
+                                    "listening",
+                                    subtitle="",
+                                    title="Listening... (speak now · Alt+Space to send)",
+                                )
+                                overlay_mode_shown = "listening"
+                        elif in_fu or (active_mode == "followup" and speech_frames >= 3):
+                            active_mode = "followup"
+                            if speech_frames >= 3:
+                                if overlay_mode_shown != "listening":
+                                    self.overlay.set_state("listening", title=f"{self.name} · Listening...")
+                                    overlay_mode_shown = "listening"
+                            elif overlay_mode_shown != "followup":
+                                self.overlay.set_state(
+                                    "followup",
+                                    title=f"{self.name} · Listening for reply (say 'thôi nhé' to pause)",
+                                )
+                                overlay_mode_shown = "followup"
+                        else:
+                            if overlay_mode_shown in ("followup", "listening") and speech_frames < 3:
+                                self.overlay.set_state("idle", auto_hide_sec=0.2)
+                                overlay_mode_shown = ""
+                            active_mode = "passive"
+                            if not self.hands_free_enabled:
+                                break
+
+                        # Feed live Line Wave audio bands whenever overlay is visible
+                        if overlay_mode_shown:
+                            self.overlay.set_audio_bands(*_compute_spectral_bands(chunk, sr))
+
+                        rms_raw = float(np.sqrt(np.mean(np.square(chunk))))
+                        if speech_frames == 0:
+                            noise_floor = 0.92 * noise_floor + 0.08 * max(0.0035, min(0.024, rms_raw))
+
+                        mult = 2.2 if active_mode != "passive" else 2.5
+                        min_th = 0.012 if active_mode != "passive" else 0.014
+                        speech_thresh = max(min_th, noise_floor * mult)
+
+                        if rms_raw >= speech_thresh:
+                            if speech_frames == 0 and active_mode != "manual":
+                                utt_chunks = list(preroll)
+                            utt_chunks.append(chunk)
+                            speech_frames += 1
+                            silence_sec = 0.0
+                            active_utt_sec += block_dur
+                            self._capturing_utt = speech_frames >= 4
+                        else:
+                            preroll.append(chunk)
+                            if speech_frames > 0:
+                                utt_chunks.append(chunk)
+                                silence_sec += block_dur
+                                active_utt_sec += block_dur
+                                # Reset tiny 1-2 frame transient blips in passive/followup mode
+                                if active_mode != "manual" and speech_frames < 3 and silence_sec >= 0.24:
+                                    utt_chunks.clear()
+                                    speech_frames = 0
+                                    silence_sec = 0.0
+                                    active_utt_sec = 0.0
+                                    self._capturing_utt = False
+                            elif active_mode == "manual":
+                                manual_wait_sec += block_dur
+
+                        # Check utterance completion rules per mode
+                        if active_mode == "manual":
+                            if stop_now or (speech_frames >= 5 and silence_sec >= 1.20) or active_utt_sec >= 25.0:
+                                with self._rec_lock:
+                                    self._manual_summon = False
+                                    self._manual_stop_now = False
+                                    self._capturing_utt = False
+                                if speech_frames >= 3 and utt_chunks:
+                                    stream_payload = ("manual", np.concatenate(utt_chunks))
+                                else:
+                                    self.overlay.set_state("idle", subtitle="", auto_hide_sec=0.25)
+                                break
+                            if speech_frames < 3 and manual_wait_sec >= 8.0:
+                                with self._rec_lock:
+                                    self._manual_summon = False
+                                    self._manual_stop_now = False
+                                    self._capturing_utt = False
+                                self.overlay.set_state("idle", subtitle="", auto_hide_sec=0.25)
+                                break
+
+                        elif active_mode == "followup":
+                            if (speech_frames >= 6 and silence_sec >= 1.15) or active_utt_sec >= 22.0:
+                                self._capturing_utt = False
+                                stream_payload = ("followup", np.concatenate(utt_chunks))
+                                break
+
+                        else:  # passive wake-word detection
+                            if (speech_frames >= 8 and silence_sec >= 0.90) or (speech_frames >= 10 and active_utt_sec >= 6.2):
+                                self._capturing_utt = False
+                                cand_pcm = np.concatenate(utt_chunks)
+                                utt_chunks.clear()
+                                speech_frames = 0
+                                silence_sec = 0.0
+                                active_utt_sec = 0.0
+                                if (time.monotonic() - last_reject_mono) >= 1.8 and wake.is_likely_human_speech(cand_pcm, sr):
+                                    stream_payload = ("passive", cand_pcm)
+                                    break
+            except Exception as err:
+                print(f"[mic] Audio input stream error: {err}")
+                with self._rec_lock:
+                    was_man = self._manual_summon
+                    self._manual_summon = False
+                    self._capturing_utt = False
+                if was_man:
+                    self.overlay.flash_notice("Microphone error", str(err), duration=3.5)
+                time.sleep(1.5)
+                continue
+
+            # Process captured utterance outside `sd.InputStream` context so mic buffer never overflows
+            if stream_payload is None:
+                continue
+
+            cap_mode, pcm = stream_payload
+            wav_bytes = asr.pcm_to_wav_bytes(pcm, sample_rate=sr)
+            if not wav_bytes:
+                continue
+
+            if cap_mode == "passive":
+                text_probe = asr.transcribe(wav_bytes, self.cfg)
+                matched, cleaned = wake.match_wake_word(text_probe, self.name)
+                if not matched:
+                    last_reject_mono = time.monotonic()
+                    if text_probe:
+                        print(f"[wake] Ignored background speech (no wake word): {text_probe[:48]}")
+                    continue
+                print(f"[wake] Wake word matched: {cleaned}")
+                self.overlay.set_state("thinking", subtitle=f"You: {cleaned}", title=f"{self.name} · Heard you!")
+                viewer.push_input("voice_turn", {"wav": wav_bytes, "pcm": pcm, "pre_text": cleaned, "mode": "wake"})
+            else:
+                self._followup_until = 0.0
+                viewer.push_input("voice_turn", {"wav": wav_bytes, "pcm": pcm, "pre_text": None, "mode": cap_mode})
 
     # ── Sample-Accurate Speaker Playback Synced to Line Wave ──
 
@@ -280,8 +465,6 @@ class AikoDesktopDaemon:
 
         self.overlay.set_state("speaking", subtitle=reply_text, title=f"{self.name} · Speaking")
 
-        # If user currently has the 3D VRM browser tab open, play audio through the 3D page
-        # (so there's no double-speaker echo) while still animating the Line Wave envelope in sync!
         if viewer.is_page_open(max_age=3.5):
             done_evt = threading.Event()
 
@@ -304,7 +487,6 @@ class AikoDesktopDaemon:
             anim_t.join(timeout=0.5)
             return
 
-        # Standard 24/7 mode (no browser open): direct Windows speaker output + live sample-accurate Line Wave!
         cursor = [0]
         finished = threading.Event()
         channels = data.shape[1]
@@ -342,7 +524,24 @@ class AikoDesktopDaemon:
         finally:
             self.overlay.set_audio_bands(0, 0, 0, 0)
 
-    # ── Unified Conversation Turn Worker (handles Desktop Hotkey + 3D Browser events) ──
+    # ── Polite Proactive Initiative Loop (Inner Emotions: Boredom / Care / Late-Night Check-in) ──
+
+    def _proactive_loop(self):
+        if self.stop_event.wait(35.0):
+            return
+        while not self.stop_event.is_set():
+            if not self._is_actively_interacting:
+                should_speak, pro_prompt, pro_hist = affect.check_proactive_opportunity(self.cfg)
+                if should_speak:
+                    print("[affect] Initiating polite proactive check-in...")
+                    viewer.push_input(
+                        "event",
+                        {"type": "proactive", "prompt": pro_prompt, "history_note": pro_hist},
+                    )
+            if self.stop_event.wait(30.0):
+                break
+
+    # ── Unified Conversation Turn Worker (Wake-Word + Follow-Up + Hotkey + Proactive + 3D Browser) ──
 
     def _turn_loop(self, avatar_profile):
         last_reply = ""
@@ -361,42 +560,92 @@ class AikoDesktopDaemon:
                 history_note = None
                 pose = None
                 source = "chat"
+                extra_context = ""
+                close_followup = False
+                open_followup_after = False
 
                 if kind == "event":
-                    source = f"event:{payload['type']}"
-                    if payload["type"] == "curious":
+                    ev_type = payload["type"]
+                    source = f"event:{ev_type}"
+                    if ev_type == "proactive":
+                        label = f"({self.name} checks in on you)"
+                        text = payload["prompt"]
+                        history_note = payload["history_note"]
+                        viewer.set_status("thinking", user_text=label, reply_text="")
+                        open_followup_after = self.hands_free_enabled
+                    elif ev_type == "curious":
                         label, text, history_note, pose = pick_curiosity_topic(
                             avatar_profile, explored_topics, last_reply=last_reply
                         )
                         viewer.set_status("thinking", user_text=label, reply_text="", mood="curious", pose=pose)
                         pose = None
-                    elif payload["type"] == "flip":
+                    elif ev_type == "flip":
+                        affect.on_user_interaction("happy", kind="flip")
                         label, text, history_note = build_flip_prompt(payload, last_reply=last_reply)
                         viewer.set_status("thinking", user_text=label, reply_text="")
-                    elif payload["type"] == "pat":
+                    elif ev_type == "pat":
+                        affect.on_user_interaction("happy", kind="pat")
                         label, text, history_note = build_pat_prompt(payload, last_reply=last_reply)
                         viewer.set_status("thinking", user_text=label, reply_text="")
                     else:
+                        affect.on_user_interaction("calm", kind="hand")
                         label, text, history_note = build_hand_prompt(payload, last_reply=last_reply)
                         viewer.set_status("thinking", user_text=label, reply_text="")
                     self.overlay.set_state("thinking", subtitle=label or "", title=f"{self.name} · Thinking...")
+                elif kind == "voice_turn":
+                    wav_bytes = payload["wav"]
+                    pcm = payload.get("pcm")
+                    text = payload.get("pre_text")
+                    if not text:
+                        viewer.set_status("transcribing")
+                        self.overlay.set_state("thinking", subtitle="Transcribing voice...", title=f"{self.name} · Listening...")
+                        text = asr.transcribe(wav_bytes, self.cfg)
+                    if text:
+                        mood_res = prosody.analyze_user_mood(pcm, text, sample_rate=asr.SAMPLE_RATE)
+                        extra_context = mood_res["prompt_hint"]
+                        affect.on_user_interaction(mood_res["mood"], kind="chat")
+                        if mood_res["mood"] != "calm":
+                            print(f"[prosody] Detected user mood={mood_res['mood']} (conf={mood_res['confidence']}, cues={mood_res['cues']})")
+                    open_followup_after = self.hands_free_enabled
                 else:
                     if not payload:
                         continue
                     viewer.set_status("transcribing")
                     self.overlay.set_state("thinking", subtitle="Transcribing voice...", title=f"{self.name} · Listening...")
                     text = asr.transcribe(payload, self.cfg)
+                    if text:
+                        pcm = asr.wav_bytes_to_pcm(payload)
+                        mood_res = prosody.analyze_user_mood(pcm, text, sample_rate=asr.SAMPLE_RATE)
+                        extra_context = mood_res["prompt_hint"]
+                        affect.on_user_interaction(mood_res["mood"], kind="chat")
 
                 if not text:
                     viewer.set_status("ready", user_text="", reply_text="(heard nothing, try again)")
                     self.overlay.set_state("idle", subtitle="", auto_hide_sec=0.3)
                     continue
 
+                if kind != "event":
+                    if wake.detect_quiet_command(text):
+                        affect.set_dnd(60)
+                        close_followup = True
+                        extra_context += (
+                            "\n[User just asked for quiet / Do Not Disturb—acknowledge warmly in 1 short sentence "
+                            "and promise to stay quietly in the background until they call your name.]"
+                        )
+                    elif wake.is_conversation_signoff(text):
+                        close_followup = True
+
                 print(f"You:  {label or text}")
                 viewer.set_status("thinking", user_text=label or text, reply_text="")
                 self.overlay.set_state("thinking", subtitle=f"You: {label or text}", title=f"{self.name} · Thinking...")
 
-                answer, mood = llm.reply_with_mood(text, self.cfg, history_user_text=history_note, source=source)
+                answer, mood = llm.reply_with_mood(
+                    text,
+                    self.cfg,
+                    history_user_text=history_note,
+                    source=source,
+                    extra_context=extra_context,
+                )
                 last_reply = answer
                 if kind != "event":
                     pose = infer_pose_from_dialogue(text, answer)
@@ -408,7 +657,20 @@ class AikoDesktopDaemon:
                 wav_path = tts.speak(answer, self.cfg)
                 viewer.set_status("speaking", pose=pose)
                 self._play_voice_with_linewave(wav_path, answer)
-                self.overlay.set_state("idle", subtitle=answer, auto_hide_sec=1.8)
+
+                # Guard against Aiko's own speaker reverb re-triggering the mic
+                self._post_speak_mute_until = time.monotonic() + 0.38
+
+                if open_followup_after and not close_followup and not self._playback_abort.is_set() and not self._pending_manual_summon:
+                    self._followup_until = time.monotonic() + self.followup_window_sec
+                    self.overlay.set_state(
+                        "followup",
+                        subtitle=answer,
+                        title=f"{self.name} · Listening for reply ({int(self.followup_window_sec)}s)",
+                    )
+                else:
+                    self._followup_until = 0.0
+                    self.overlay.set_state("idle", subtitle=answer, auto_hide_sec=1.7)
             except Exception as err:
                 print(f"[error] {type(err).__name__}: {err}")
                 viewer.set_status("ready", reply_text=f"[error] {type(err).__name__}: {err}")
@@ -419,6 +681,8 @@ class AikoDesktopDaemon:
     # ── Global Windows Hotkeys (Alt+Space & Ctrl+Shift+A, zero admin required) ──
 
     def _hotkey_loop(self):
+        if os.name != "nt":
+            return
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
@@ -443,7 +707,8 @@ class AikoDesktopDaemon:
                 print(f"[hotkey] Shortcut {label} is in use by another app (err={ctypes.get_last_error()})")
 
         if self.tray_icon and self._active_hotkeys:
-            self.tray_icon.title = f"{self.name} 24/7 ({' / '.join(self._active_hotkeys)})"
+            wake_tag = "Say 'Aiko' or " if self.hands_free_enabled else ""
+            self.tray_icon.title = f"{self.name} 24/7 ({wake_tag}{self._active_hotkeys[0]})"
 
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -463,12 +728,31 @@ class AikoDesktopDaemon:
             self.toggle_listen()
 
         def _on_test_wave(_icon, _item):
-            hk_hint = " or ".join(self._active_hotkeys) or "Tray Menu"
+            st = affect.tick_affect()
+            v = st.get("valence", 0.2)
+            b = st.get("boredom", 0.0)
+            mood_word = "happy & lively" if v >= 0.45 else ("a bit bored" if b >= 0.5 else "attentive & content")
+            wake_str = "Say 'Aiko' anytime, or press " if self.hands_free_enabled else "Press "
+            hk_hint = " / ".join(self._active_hotkeys[:2]) or "Tray Menu"
             self.overlay.flash_notice(
-                f"{self.name} 24/7 Ready",
-                f"Press {hk_hint} anytime to talk — I hide right back here when done.",
-                duration=3.2,
+                f"{self.name} 24/7 · Feeling {mood_word}",
+                f"{wake_str}{hk_hint} to chat!",
+                duration=3.4,
             )
+
+        def _on_toggle_wake(_icon, _item):
+            self.hands_free_enabled = not self.hands_free_enabled
+            if not self.hands_free_enabled:
+                self._followup_until = 0.0
+            self._save_prefs()
+            state_txt = "ON (just call 'Aiko'!)" if self.hands_free_enabled else "OFF (use Alt+Space)"
+            self.overlay.flash_notice(f"{self.name} · Hands-Free Wake", f"Voice wake: {state_txt}", duration=2.6)
+
+        def _on_toggle_dnd(_icon, _item):
+            now_dnd = not affect.is_dnd_active()
+            affect.set_dnd(120 if now_dnd else 0)
+            msg = "Do Not Disturb ON (2 hours — no proactive chatter)" if now_dnd else "Proactive check-ins enabled"
+            self.overlay.flash_notice(f"{self.name} · Quiet Etiquette", msg, duration=2.6)
 
         def _on_open_3d(_icon, _item):
             webbrowser.open("http://127.0.0.1:8080")
@@ -493,9 +777,20 @@ class AikoDesktopDaemon:
             self.shutdown()
 
         menu = pystray.Menu(
-            pystray.MenuItem("Talk to Aiko (Alt+Space)", _on_talk, default=True),
-            pystray.MenuItem("Show Status Wave", _on_test_wave),
+            pystray.MenuItem("Talk to Aiko (Say 'Aiko' / Alt+Space)", _on_talk, default=True),
+            pystray.MenuItem("Show Inner Mood & Status Wave", _on_test_wave),
             pystray.MenuItem("Open 3D VRM Avatar", _on_open_3d),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Hands-Free Wake ('Aiko')",
+                _on_toggle_wake,
+                checked=lambda _item: self.hands_free_enabled,
+            ),
+            pystray.MenuItem(
+                "Do Not Disturb (Mute Proactive Chat)",
+                _on_toggle_dnd,
+                checked=lambda _item: affect.is_dnd_active(),
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Check for Updates Now (Codespaces)", _on_check_updates),
             pystray.MenuItem("Backup Memory to Google Drive Now", _on_backup),
@@ -507,11 +802,11 @@ class AikoDesktopDaemon:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit Aiko", _on_quit),
         )
-        self.tray_icon = pystray.Icon("Aiko247", _make_tray_icon_image(), f"{self.name} 24/7 (Alt+Space)", menu)
+        self.tray_icon = pystray.Icon("Aiko247", _make_tray_icon_image(), f"{self.name} 24/7 (Say 'Aiko' / Alt+Space)", menu)
         threading.Thread(target=self.tray_icon.run, name="aiko-tray", daemon=True).start()
 
     def _release_mutex(self):
-        if self._mutex_handle:
+        if self._mutex_handle and os.name == "nt":
             try:
                 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
                 k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -528,8 +823,7 @@ class AikoDesktopDaemon:
         status = res.get("status")
         if status == "updated":
             short_sha = res.get("short_sha", "new")
-            # Wait cleanly until user finishes any ongoing speech or mic recording
-            while not self.stop_event.is_set() and (self._is_listening or self._busy_turn.is_set()):
+            while not self.stop_event.is_set() and self._is_actively_interacting:
                 time.sleep(0.5)
             if self.stop_event.is_set():
                 return
@@ -548,7 +842,6 @@ class AikoDesktopDaemon:
                 self.overlay.flash_notice(f"{self.name} · Update Error", str(res.get("detail", "")), duration=3.5)
 
     def _ota_poll_loop(self):
-        # First check 20s after boot, then every 5 minutes
         if self.stop_event.wait(20.0):
             return
         while not self.stop_event.is_set():
@@ -564,7 +857,7 @@ class AikoDesktopDaemon:
         self.cancel_current_action()
         viewer.stop()
         self._release_mutex()
-        if self._hotkey_thread_id:
+        if self._hotkey_thread_id and os.name == "nt":
             ctypes.windll.user32.PostThreadMessageW(self._hotkey_thread_id, WM_QUIT, 0, 0)
         if self.tray_icon:
             try:
@@ -589,7 +882,7 @@ class AikoDesktopDaemon:
         memory.backup_now(reason="shutdown")
         viewer.stop()
         self._release_mutex()
-        if self._hotkey_thread_id:
+        if self._hotkey_thread_id and os.name == "nt":
             ctypes.windll.user32.PostThreadMessageW(self._hotkey_thread_id, WM_QUIT, 0, 0)
         if self.tray_icon:
             try:
@@ -605,6 +898,8 @@ class AikoDesktopDaemon:
         self.cfg["avatar_context"] = avatar_profile["summary"]
 
         memory.init_memory(self.cfg)
+        self._load_prefs()
+        affect.tick_affect()
         memory.start_auto_backup(interval_sec=600)
         llm.check(self.cfg)
         asr.check(self.cfg)
@@ -614,6 +909,8 @@ class AikoDesktopDaemon:
         self._start_tray()
         threading.Thread(target=self._hotkey_loop, name="aiko-hotkeys", daemon=True).start()
         threading.Thread(target=self._turn_loop, args=(avatar_profile,), name="aiko-turns", daemon=True).start()
+        threading.Thread(target=self._always_on_mic_loop, name="aiko-wake-mic", daemon=True).start()
+        threading.Thread(target=self._proactive_loop, name="aiko-proactive", daemon=True).start()
         threading.Thread(target=self._ota_poll_loop, name="aiko-ota-updater", daemon=True).start()
 
         if self.updated_sha:
@@ -625,17 +922,23 @@ class AikoDesktopDaemon:
                 duration=3.6,
             )
         elif self.show_startup_wave:
+            wake_msg = "Just call 'Aiko' (or press Alt+Space) anytime to talk!" if self.hands_free_enabled else "Press Alt+Space anytime to talk!"
             self.overlay.flash_notice(
                 f"{self.name} 24/7 Active in System Tray",
-                "Press Alt+Space (or Ctrl+Shift+A) anytime to talk!",
-                duration=3.2,
+                wake_msg,
+                duration=3.4,
             )
 
-        print(f"[ready] {self.name} 24/7 is running in the System Tray (press Alt+Space or Ctrl+Shift+A to talk).")
+        print(
+            f"[ready] {self.name} 24/7 active (hands_free_wake={self.hands_free_enabled}, "
+            f"followup={self.followup_window_sec}s)."
+        )
         self.overlay.run_mainloop()
 
 
 def _acquire_single_instance_mutex(wait_sec: float = 0.0):
+    if os.name != "nt":
+        return True
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     k32.CreateMutexW.restype = wintypes.HANDLE

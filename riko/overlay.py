@@ -28,6 +28,15 @@ class LineWaveOverlay:
             "core": "#e0f2fe",
             "title": "Listening... (speak now · Alt+Space to send)",
         },
+        "followup": {
+            "border": "#0d9488",
+            "dot": "#2dd4bf",
+            "glow": "#115e59",
+            "mid": "#14b8a6",
+            "high": "#5eead4",
+            "core": "#ccfbf1",
+            "title": "Aiko · Listening for follow-up...",
+        },
         "thinking": {
             "border": "#7e22ce",
             "dot": "#c084fc",
@@ -280,9 +289,9 @@ class LineWaveOverlay:
                 coords.extend((x0 + u * span, y))
             return coords
 
-        # Audio-reactive wave (listening or speaking)
+        # Audio-reactive wave (listening, followup, or speaking)
         energy = self._rms
-        idle_breath = 1.6 if mode in ("listening", "speaking") else 0.7
+        idle_breath = 1.6 if mode in ("listening", "speaking") else (1.15 if mode == "followup" else 0.7)
         a_low = (idle_breath + 22.0 * self._low + 10.0 * energy) * amp_scale
         a_mid = (0.6 + 16.0 * self._mid + 7.0 * energy) * amp_scale
         a_high = (11.0 * self._high) * amp_scale

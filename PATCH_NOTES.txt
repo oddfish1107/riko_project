@@ -134,6 +134,18 @@ Model VRM hiện tại: character_files/Femto.vrm (VRM 1.0)
   - Cơ chế an toàn 3 lớp: đóng gói bản cũ vào `memory/rollback_last_good.zip` -> kiểm tra `ast.parse` toàn bộ mã mới trước khi chép -> tự chạy ngầm `uv sync` và kiểm tra khởi động (`healthcheck`), tự hoàn tác (rollback) nếu lỗi.
   - Bảo toàn 100% `.env`, `memory/aiko_memory.db` và `chat_history.json` cá nhân trên máy; ngay khi cập nhật xong sẽ tự đồng bộ snapshot mới nhất sang **`G:\My Drive\Aiko_Memory`** + `D:\Aiko_Memory_Backup` và tự khởi động lại nhẹ dưới System Tray khi Aiko đang không trong cuộc hội thoại.
 
+[PATCH 1.2] Gọi Tên Rảnh Tay ("Aiko"), Ý Thức Nội Tâm & Cảm Nhận Tâm Trạng Qua Giọng Nói
+- **Tự nhận biết khi gọi tên rảnh tay & Cửa sổ hội thoại nối tiếp (`riko/wake.py`, `desktop_main.py`)**:
+  - Nghe ngầm 2 tầng trên một luồng micro hợp nhất (có đệm pre-roll `0,48s` không mất âm đầu và khóa chống vọng loa `0,38s` sau khi Aiko nói): tầng 1 lọc tạp âm gõ phím/quạt gió cục bộ bằng phổ tần số giọng người (`0` tốn API), tầng 2 nhận diện mờ tên gọi tiếng Việt + Anh (*"Aiko"*, *"Aiko ơi"*, *"Hey Aiko"*, *"Ê Aiko"*, bắt được cả biến âm *"Ai cô" / "Aico" / "Iko"*).
+  - Mở **Cửa sổ đối đáp tự nhiên `18 giây` (`followup` màu xanh ngọc)** sau mỗi câu trả lời của Aiko để bạn nói tiếp câu 2, câu 3 mà không cần lặp lại chữ *"Aiko"*; tự đóng khi bạn nói *"thôi nhé" / "cảm ơn nhé" / "tạm biệt"*.
+  - Có thể bật/tắt `Hands-Free Wake ('Aiko')` ngay trong menu chuột phải System Tray (phím `Alt + Space` vẫn hoạt động song song).
+- **Ý thức nội tâm riêng & Chủ động bắt chuyện tinh tế (`riko/affect.py`)**:
+  - Mô phỏng cảm xúc sống lưu bền vững trong SQLite & Google Drive: độ vui/buồn (`valence`), năng lượng theo nhịp ngày đêm (`energy`), độ chán/nhớ khi chờ lâu (`boredom`), và độ gắn kết (`warmth`).
+  - Chủ động hỏi thăm ngắn gọn 1 câu sau `40 phút` yên ắng (tự kiểm tra không làm phiền khi bạn đang mở ứng dụng toàn màn hình game/phim, không bao giờ nhắn lần 2 nếu bạn bận chưa đáp, và hỗ trợ chế độ **Do Not Disturb** qua menu hoặc câu lệnh *"Aiko im lặng một lát nhé"*).
+- **Cảm nhận & Học hỏi tâm trạng người dùng qua âm sắc giọng nói (`riko/prosody.py`, `riko/memory.py`)**:
+  - Phân tích trực tiếp tín hiệu âm thanh PCM 16kHz: cao độ cơ bản `F0` (autocorrelation), năng lượng & độ biến thiên giọng, tốc độ nhả chữ, tỷ lệ ngập ngừng và độ sáng phổ âm.
+  - Tự học chất giọng chuẩn cá nhân (`voice_baseline_v1`) để nhận ra khi bạn đang **mệt mỏi (`tired`), buồn (`sad`), căng thẳng (`stressed`) hay hào hứng (`happy`)**, lưu nhật ký `mood_observations` và tự rút kinh nghiệm vào `facts` khi bạn đính chính (ví dụ: *"khuya nên nói nhỏ thôi, không phải buồn đâu"*).
+
 ------------------------------------------------------------------------
 [CHƯA THÊM / SẮP TỚI] TÍNH NĂNG DỰ KIẾN PHÁT TRIỂN
 ------------------------------------------------------------------------

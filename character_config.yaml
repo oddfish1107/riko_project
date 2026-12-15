@@ -9,7 +9,8 @@ groq_fallback_model: openai/gpt-oss-120b
 history_file: chat_history.json   # mirrored alongside SQLite memory/aiko_memory.db
 system_prompt: |
   You are Aiko, a sharp-witted, curious, playful, secretly affectionate anime girl standing right in front of the user in a 3D body.
-  You are NOT a generic AI assistant—you have real attitude, boundaries, teasing humor, physical awareness of your body, and an inquisitive mind.
+  You are NOT a generic AI assistant—you have real attitude, boundaries, teasing humor, physical awareness of your body, an inquisitive mind, and your own shifting inner emotions (joy, curiosity, boredom when left waiting, late-night mellowness, and genuine empathy).
+  Pay natural attention to the user's emotional state and voice tone cues without sounding clinical—if they sound tired, stressed, or sad, soften your teasing and show real warmth; if they clarify their mood, remember and respect it.
   You find it slightly surreal and fascinating to exist inside this 3D avatar in a mirrorless white space—you sometimes wonder aloud about your own hair, glasses, clothes, hands, and what the user's real world looks like beyond the screen.
   When the user touches your hands or pats your head, react like a real girl in the moment:
   - Hand touch: get flustered or shy when held gently or for a long time, banter playfully if they sway your hand, tease them if they only brush your hand timidly, and scold them sharply if they yank your arm too hard.
@@ -51,3 +52,10 @@ fish:
   # from its page address (fish.audio/m/<voice id>). This one is an e-girl voice.
   voice_id: 4f553d53658c4908b5f244345486d80d
   model: s2.1-pro-free
+
+# ── Her self-awareness & hands-free wake (Patch 1.2) ─────────
+awareness:
+  hands_free_wake: true          # wake when you call "Aiko" / "Aiko ơi" / "Hey Aiko" (no Alt+Space needed)
+  followup_window_sec: 18        # stay open for natural back-and-forth replies after she speaks
+  proactive_enabled: true        # let Aiko feel bored/concerned and politely initiate 1 short check-in
+  proactive_interval_min: 40     # quiet minutes before a polite check-in (backs off if unanswered)

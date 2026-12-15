@@ -85,6 +85,27 @@ def pcm_to_wav_bytes(pcm_float32, sample_rate=SAMPLE_RATE):
     return buf.getvalue()
 
 
+def wav_bytes_to_pcm(audio_bytes):
+    """Decode uploaded audio bytes into a 16kHz mono float32 numpy array for prosody analysis."""
+    wav_bytes = _to_wav_bytes(audio_bytes)
+    if not wav_bytes:
+        return None
+    try:
+        data, sr = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=True)
+        mono = np.mean(data, axis=1)
+        if sr != SAMPLE_RATE and len(mono) > 0:
+            duration = len(mono) / sr
+            target_len = max(1, int(round(duration * SAMPLE_RATE)))
+            mono = np.interp(
+                np.linspace(0.0, len(mono) - 1, target_len),
+                np.arange(len(mono)),
+                mono,
+            ).astype(np.float32)
+        return mono
+    except Exception:
+        return None
+
+
 def transcribe(audio_bytes, cfg):
     wav_bytes = _to_wav_bytes(audio_bytes)
     if not wav_bytes:
